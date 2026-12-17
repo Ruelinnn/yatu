@@ -1,0 +1,328 @@
+/// 压缩任务的数据模型。
+///
+/// 这里的所有类都是不可变的普通对象，可以直接通过 Isolate 传递。
+library;
+
+/// 压缩目标的作用范围。
+enum SizeMode {
+  /// 每张图片都不超过目标大小。
+  perImage,
+
+  /// 整个输出压缩包不超过目标大小（图片按张数平分预算）。
+  totalArchive,
+}
+
+/// 输出图片格式。
+enum OutputFormat {
+  /// 不透明图片转 JPEG，带透明像素的保留 PNG。
+  auto,
+
+  /// 一律转 JPEG（透明区域铺白底）。
+  jpeg,
+
+  /// 一律保留 PNG（无损，体积下降有限，只能靠缩小尺寸达标）。
+  png,
+}
+
+/// 压缩内容预设：按常见图片类型调整默认清晰度与缩放策略。
+enum ContentPreset {
+  /// 通用：均衡体积与清晰度（长边 1600、质量 82、4:2:0）。
+  general,
+
+  /// 普通照片：保留更大尺寸与色彩过渡（长边 1920、质量 85，不做调色板减色）。
+  photo,
+
+  /// 普通漫画：轻度缩放更锐利，彩色文字边缘可保留 4:4:4 色度（长边 1600、质量 85）。
+  comic,
+}
+
+/// 一次压缩任务的参数。
+class CompressionOptions {
+  const CompressionOptions({
+    required this.targetBytes,
+    this.sizeMode = SizeMode.perImage,
+    this.format = OutputFormat.auto,
+    this.preset = ContentPreset.general,
+    this.maxLongEdge,
+    this.minQuality = 40,
+    this.autoTarget = false,
+    this.readerOptimize = false,
+  });
+
+  /// 目标大小（字节）。
+  /// - [SizeMode.perImage]：每张图不超过它；
+  /// - [SizeMode.totalArchive]：整个压缩包不超过它。
+  final int targetBytes;
+
+  final SizeMode sizeMode;
+  final OutputFormat format;
+
+  /// 内容预设，决定自动模式的默认长边、JPEG 质量与缩放插值。
+  final ContentPreset preset;
+
+  /// 输出图片长边上限；null 表示不限制。
+  final int? maxLongEdge;
+
+  /// JPEG 质量下限（10–90）。质量降到下限仍超标时改为缩小尺寸。
+  final int minQuality;
+
+  /// 自动模式：不按固定字节数压，而是按“手机看漫画的清晰度标准”
+  /// （长边 ≤ 1600、JPEG 质量 82）自动压到合适大小。此时忽略 [targetBytes]。
+  final bool autoTarget;
+
+  /// 阅读优化模式：以提升打开与翻页速度为目标，不追求更小体积。
+  /// 统一为基线 JPEG（4:2:0）、长边 ≤ 1600、去除 EXIF 等元数据；已符合要求的 JPEG 原样复用。
+  final bool readerOptimize;
+
+  CompressionOptions copyWith({
+    int? targetBytes,
+    SizeMode? sizeMode,
+    OutputFormat? format,
+    ContentPreset? preset,
+    int? maxLongEdge,
+    bool clearMaxLongEdge = false,
+    int? minQuality,
+    bool? autoTarget,
+    bool? readerOptimize,
+  }) {
+    return CompressionOptions(
+      targetBytes: targetBytes ?? this.targetBytes,
+      sizeMode: sizeMode ?? this.sizeMode,
+      format: format ?? this.format,
+      preset: preset ?? this.preset,
+      maxLongEdge: clearMaxLongEdge ? null : (maxLongEdge ?? this.maxLongEdge),
+      minQuality: minQuality ?? this.minQuality,
+      autoTarget: autoTarget ?? this.autoTarget,
+      readerOptimize: readerOptimize ?? this.readerOptimize,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is CompressionOptions &&
+      other.targetBytes == targetBytes &&
+      other.sizeMode == sizeMode &&
+      other.format == format &&
+      other.preset == preset &&
+      other.maxLongEdge == maxLongEdge &&
+      other.minQuality == minQuality &&
+      other.autoTarget == autoTarget &&
+      other.readerOptimize == readerOptimize;
+
+  @override
+  int get hashCode => Object.hash(targetBytes, sizeMode, format, preset,
+      maxLongEdge, minQuality, autoTarget, readerOptimize);
+}
+
+/// 一个待处理的压缩包。
+class ArchiveJob {
+  const ArchiveJob({
+    required this.sourcePath,
+    required this.outputPath,
+    required this.options,
+  });
+
+  final String sourcePath;
+  final String outputPath;
+  final CompressionOptions options;
+}
+
+/// 压缩包内容的快速统计（不解码图片，只读 zip 目录）。
+class ArchiveSummary {
+  const ArchiveSummary({
+    required this.imageCount,
+    required this.totalImageBytes,
+    required this.otherFileCount,
+    required this.otherBytes,
+    required this.fileSize,
+  });
+
+  /// 可压缩的图片张数（jpg/png/webp/bmp/tiff，不含 gif）。
+  final int imageCount;
+
+  /// 这些图片解压后的总字节数。
+  final int totalImageBytes;
+
+  final int otherFileCount;
+  final int otherBytes;
+
+  /// 压缩包文件本身的大小。
+  final int fileSize;
+
+  bool get hasImages => imageCount > 0;
+}
+
+/// 单张图片的压缩结果。
+class ImageResult {
+  const ImageResult({
+    required this.name,
+    required this.originalBytes,
+    required this.compressedBytes,
+    required this.outputFormat,
+    String? outputName,
+    this.width,
+    this.height,
+    this.originalWidth,
+    this.originalHeight,
+    this.quality,
+    this.skipped = false,
+    this.error,
+    this.corrupt = false,
+  }) : outputName = outputName ?? name;
+
+  /// 原压缩包内的相对路径。
+  final String name;
+
+  /// 输出压缩包内的相对路径（转格式时扩展名会跟着变，如 001.png → 001.jpg）。
+  final String outputName;
+
+  final int originalBytes;
+  final int compressedBytes;
+
+  /// 'jpeg' / 'png' / 原扩展名（原样保留时）。
+  final String outputFormat;
+
+  /// 输出尺寸。
+  final int? width;
+  final int? height;
+
+  /// 原图尺寸（已按 EXIF 方向校正）。
+  final int? originalWidth;
+  final int? originalHeight;
+
+  /// 最终 JPEG 质量；未重新编码时为 null。
+  final int? quality;
+
+  /// 原图已达标，未重新编码。
+  final bool skipped;
+
+  /// 压缩失败的原因；成功时为 null。失败时该图原样保留在压缩包里。
+  final String? error;
+
+  /// 原图数据本身损坏（CRC 校验失败），区别于编码或尺寸不达标导致的压缩失败。
+  final bool corrupt;
+
+  bool get ok => error == null;
+  int get savedBytes => originalBytes - compressedBytes;
+  double get savedRatio =>
+      originalBytes <= 0 ? 0 : (originalBytes - compressedBytes) / originalBytes;
+}
+
+/// 单个压缩包的压缩结果。
+class ArchiveResult {
+  const ArchiveResult({
+    required this.sourcePath,
+    required this.outputPath,
+    required this.originalSize,
+    required this.outputSize,
+    required this.images,
+    required this.targetBytes,
+    required this.sizeMode,
+    required this.elapsedMs,
+    required this.keptFileCount,
+    this.autoTarget = false,
+    this.reachedTarget = true,
+    this.keptCorruptCount = 0,
+    this.keptUnverifiedCount = 0,
+    this.savedTo,
+    String? readPath,
+  }) : readPath = readPath ?? sourcePath;
+
+  final String sourcePath;
+  final String outputPath;
+
+  /// 实际用来读原图的 zip 路径。
+  /// 一般就是 [sourcePath]；输入是 7z 时，[sourcePath] 是原 7z 文件（用于删除原包），
+  /// 这里则是解出来的临时 zip（用于预览）。
+  final String readPath;
+
+  /// 输入压缩包大小。
+  final int originalSize;
+
+  /// 输出压缩包大小。
+  final int outputSize;
+
+  final List<ImageResult> images;
+  final int targetBytes;
+  final SizeMode sizeMode;
+  final int elapsedMs;
+
+  /// 原样保留的非图片文件数量（说明、目录、gif 等）。
+  final int keptFileCount;
+
+  /// 是否使用了“自动目标”模式。
+  final bool autoTarget;
+
+  /// 整包目标是否真的达成（输出大小 ≤ 目标）。每张图片模式恒为 true。
+  final bool reachedTarget;
+
+  /// 原样搬运的非图片附件中，校验发现已损坏的数量。
+  final int keptCorruptCount;
+
+  /// 原样搬运的非图片附件中，因压缩方式不支持而无法校验完整性的数量。
+  final int keptUnverifiedCount;
+
+  /// 另存到公共目录后的展示位置（如“下载/压图/xxx.cbz”）；未另存时为 null。
+  final String? savedTo;
+
+  ArchiveResult copyWithSavedTo(String? savedTo) => copyWith(savedTo: savedTo);
+
+  ArchiveResult copyWith({
+    String? sourcePath,
+    String? savedTo,
+    String? readPath,
+    int? originalSize,
+  }) =>
+      ArchiveResult(
+        sourcePath: sourcePath ?? this.sourcePath,
+        outputPath: outputPath,
+        originalSize: originalSize ?? this.originalSize,
+        outputSize: outputSize,
+        images: images,
+        targetBytes: targetBytes,
+        sizeMode: sizeMode,
+        elapsedMs: elapsedMs,
+        keptFileCount: keptFileCount,
+        autoTarget: autoTarget,
+        reachedTarget: reachedTarget,
+        keptCorruptCount: keptCorruptCount,
+        keptUnverifiedCount: keptUnverifiedCount,
+        savedTo: savedTo ?? this.savedTo,
+        readPath: readPath ?? this.readPath,
+      );
+
+  int get savedBytes => originalSize - outputSize;
+  double get savedRatio =>
+      originalSize <= 0 ? 0 : (originalSize - outputSize) / originalSize;
+
+  int get compressedCount => images.where((i) => i.ok && !i.skipped).length;
+  int get skippedCount => images.where((i) => i.skipped).length;
+  int get failedCount => images.where((i) => !i.ok).length;
+
+  /// 原图数据损坏（CRC 失败）的张数。
+  int get corruptCount => images.where((i) => i.corrupt).length;
+}
+
+/// 处理过程中回报给 UI 的进度。
+class TaskProgress {
+  const TaskProgress({
+    required this.stage,
+    required this.finished,
+    required this.total,
+    required this.currentName,
+    required this.fraction,
+  });
+
+  /// 当前阶段文案：读取压缩包 / 压缩图片 / 写入压缩包 / 完成。
+  final String stage;
+
+  /// 已处理的图片张数。
+  final int finished;
+  final int total;
+
+  /// 当前正在处理的文件（压缩包名或图片名）。
+  final String currentName;
+
+  /// 当前压缩包内的总进度 0–1。
+  final double fraction;
+}

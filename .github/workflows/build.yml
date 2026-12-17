@@ -1,0 +1,133 @@
+# 触发条件与行为：
+#   - 手动运行（workflow_dispatch）：执行检查、测试与双端打包，仅上传工作流产物，不发布 Release。
+#   - Pull Request 到 main：执行检查、测试与双端打包，仅上传工作流产物，不发布 Release。
+#   - 推送 v* 标签：执行检查、测试与双端打包，并创建/更新对应的 GitHub Release。
+#   - 直接推送到 main 不触发本工作流。
+# 权限遵循最小化原则：默认只读，仅 release 任务需要 contents: write。
+name: Build Windows & Android
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.50.3'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Static analysis
+        run: flutter analyze
+
+      - name: Run tests
+        run: flutter test
+
+  windows:
+    needs: [test]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Windows (release)
+        run: flutter build windows --release
+
+      - name: Package (exe 必须和同目录的 dll / data 一起打包才能运行)
+        shell: pwsh
+        run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath yatu-windows.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yatu-windows
+          path: yatu-windows.zip
+
+  android:
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build APK (release, 当前使用调试签名)
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yatu-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  release:
+    # 只有打了 v* 标签才发布 Release（手动运行或 PR 只跑检查与上传 artifacts）
+    needs: [windows, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Rename with version
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p out
+          cp dist/yatu-windows.zip "out/yatu-windows-${VERSION}.zip"
+          cp dist/app-release.apk "out/yatu-android-${VERSION}.apk"
+          ls -lh out
+
+      - name: Publish to Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: 压图 ${{ github.ref_name }}
+          body: |
+            由 GitHub Actions 自动编译的版本 ${{ github.ref_name }}，已通过静态检查与全部自动化测试。
+
+            - **Windows 64 位**：下载 `yatu-windows-<版本>.zip`，解压整个文件夹后运行 `zip_squeezer.exe`（需要同目录的 dll 和 data 文件夹一起）。
+            - **Android**：下载 `yatu-android-<版本>.apk`，传到手机安装（当前使用调试签名，仅适合个人测试）。
+          files: |
+            out/*
