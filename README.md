@@ -2,7 +2,7 @@
 
 本机运行的压缩包图片压缩工具，支持 Windows 与 Android。读取 `.zip`、`.cbz`、`.7z`、`.cb7`，按设定重新压缩其中图片并输出新压缩包。
 
-当前版本：**1.2.0（构建 12）** · [更新日志](CHANGELOG.md) · [最新版本](https://github.com/Ruelinnn/yatu/releases/latest)
+当前版本：**1.2.1（构建 13）** · [更新日志](CHANGELOG.md) · [最新版本](https://github.com/Ruelinnn/yatu/releases/latest)
 
 ## 功能
 
