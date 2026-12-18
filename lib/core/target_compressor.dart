@@ -115,6 +115,9 @@ class TargetCompressor {
   static const int _maxPasses = 8;
   static const int _maxQuality = 95;
 
+  /// 仅测试用：累计调用 JPEG 编码器的次数，用于验证没有重复编码。
+  static int debugJpegEncodeCount = 0;
+
   /// 把 [input] 压缩到不超过 [targetBytes]（未指定时用 options.targetBytes）。
   ///
   /// [CompressionOptions.autoTarget] 为 true 时忽略目标字节数，按自动标准压缩。
@@ -245,7 +248,8 @@ class TargetCompressor {
     if (!auto &&
         !needsResize &&
         options.format == OutputFormat.auto &&
-        input.length <= target) {
+        input.length <= target &&
+        _passthroughKeepsPrivacy(input, options)) {
       return CompressedImage(
         bytes: input,
         format: ext,
@@ -279,6 +283,7 @@ class TargetCompressor {
         cap: cap,
         preset: preset,
         exif: preservedExif,
+        options: options,
         srcW: srcW,
         srcH: srcH,
         longEdge: longEdge,
@@ -518,6 +523,7 @@ class TargetCompressor {
     required int? cap,
     required ContentPreset preset,
     required img.ExifData? exif,
+    required CompressionOptions options,
     required int srcW,
     required int srcH,
     required int longEdge,
@@ -535,8 +541,10 @@ class TargetCompressor {
 
     if (wantPng) {
       final bytes = _encodePng(resized);
-      // 缩放/转码后反而更大时（极少见）原样保留。
-      if (!needsResize && bytes.length >= input.length) {
+      // 缩放/转码后反而更大时（极少见）原样保留；原图含元数据且用户未全部允许保留时除外。
+      if (!needsResize &&
+          bytes.length >= input.length &&
+          _passthroughKeepsPrivacy(input, options)) {
         return CompressedImage(
           bytes: input,
           format: extensionOf(name).replaceFirst('.', ''),
@@ -558,11 +566,12 @@ class TargetCompressor {
     }
 
     final quality = autoQualityFor(preset);
-    final chroma = _autoChroma(resized, preset, input.length, quality, exif);
-    final bytes = _encodeJpeg(resized, quality, chroma: chroma, exif: exif);
+    final bytes = _encodeAutoJpeg(resized, preset, input.length, quality, exif);
     // 重编码后体积反而更大（原图已是高压缩 JPEG，或很小的 PNG / BMP / WebP 转为 JPEG 后变大）：
     // 尺寸未超限时保留原图，避免输出比输入更大。
-    if (!needsResize && bytes.length >= input.length) {
+    if (!needsResize &&
+        bytes.length >= input.length &&
+        _passthroughKeepsPrivacy(input, options)) {
       return CompressedImage(
         bytes: input,
         format: extensionOf(name).replaceFirst('.', ''),
@@ -584,28 +593,27 @@ class TargetCompressor {
     );
   }
 
-  /// 把 [im] 用 JPEG 压到不超过 [target]。
-  ///
-  /// 先试常用画质 82：
-  /// - 达标：若还有较多余量（且允许提质量），再试 92 / 95；否则直接返回（只编码 1 次）。
-  /// - 超标：试下限 minQuality，若还超标就交给调用方缩尺寸；否则在
-  ///   [minQuality, 82] 之间用“按体积比例插值”找接近上限的质量，最多再编码 3 次。
-  static img.JpegChroma _autoChroma(
+  /// 自动模式 JPEG 编码：普通/照片预设直接 4:2:0 编码一次；
+  /// 漫画预设先试 4:4:4 保住彩色文字边缘，若体积不超过原图就直接复用这次编码结果，
+  /// 只有超标时才再按 4:2:0 重新编码，避免为判断体积而重复编码。
+  static Uint8List _encodeAutoJpeg(
     img.Image im,
     ContentPreset preset,
     int inputLength,
     int quality,
     img.ExifData? exif,
   ) {
-    if (preset != ContentPreset.comic) return img.JpegChroma.yuv420;
-    // 漫画预设：先试 4:4:4 保住彩色文字边缘，体积不超过原图才采用；否则保持 4:2:0。
+    if (preset != ContentPreset.comic) {
+      return _encodeJpeg(im, quality, exif: exif);
+    }
     final hd = _encodeJpeg(
       im,
       quality,
       chroma: img.JpegChroma.yuv444,
       exif: exif,
     );
-    return hd.length <= inputLength ? img.JpegChroma.yuv444 : img.JpegChroma.yuv420;
+    if (hd.length <= inputLength) return hd;
+    return _encodeJpeg(im, quality, exif: exif);
   }
 
   static _JpegAttempt _encodeJpegWithinTarget(
@@ -680,18 +688,72 @@ class TargetCompressor {
     img.JpegChroma chroma = img.JpegChroma.yuv420,
     img.ExifData? exif,
   }) {
+    debugJpegEncodeCount++;
     _stripMetadata(im);
-    if (exif != null) im.exif = img.ExifData.from(exif);
+    if (exif != null) im.exif = _cloneExif(exif);
     return img.encodeJpg(im, quality: quality, chroma: chroma);
   }
 
-  /// 按选项决定是否保留 EXIF：命中 keepExif 与可选的拍摄年份时返回副本，
-  /// 方向标签重置为 1，GPS 与拍摄时间、相机参数原样保留；否则返回 null 走清理逻辑。
+  // EXIF 标签分类：按用户勾选的白名单拷贝，未勾选的标签一律丢弃。
+  static const Set<int> _timeIfd0Tags = {0x0132};
+  static const Set<int> _timeExifTags = {
+    0x9003, 0x9004, // DateTimeOriginal / DateTimeDigitized
+    0x9010, 0x9011, 0x9012, // OffsetTime*
+    0x9290, 0x9291, 0x9292, // SubSecTime*
+  };
+  static const Set<int> _cameraIfd0Tags = {0x010F, 0x0110}; // Make / Model
+  static const Set<int> _cameraExifTags = {
+    0x829A, 0x829D, 0x8822, 0x8827, 0x8830, 0x8832, // 曝光/光圈/ISO
+    0x9000, 0x9101, 0x9102, // ExifVersion / 色彩分量 / 压缩位数
+    0x9201, 0x9202, 0x9203, 0x9204, 0x9205, 0x9206, 0x9207, 0x9208, 0x9209, 0x920A, 0x9214,
+    0xA000, 0xA001, 0xA20E, 0xA20F, 0xA210, 0xA215, 0xA217, // 色彩空间/焦平面/感光方式
+    0xA401, 0xA402, 0xA403, 0xA404, 0xA405, 0xA406, 0xA407, 0xA408, 0xA409, 0xA40A, 0xA40C,
+    0xA432, 0xA433, 0xA434, // 镜头型号等（不含镜头序列号）
+  };
+  // EXIF 内部指针、缩略图偏移与方向标签：不参与白名单拷贝，由写出逻辑自动维护。
+  static const Set<int> _exifStructuralTags = {
+    0x8769, 0x8825, 0xA005, 0x0201, 0x0202, 0x0112,
+  };
+
+  static img.ExifData _cloneExif(img.ExifData exif) {
+    final copy = img.ExifData();
+    for (final entry in exif.directories.entries) {
+      final dst = img.IfdDirectory();
+      final src = entry.value;
+      for (final tag in src.keys) {
+        final value = src[tag];
+        if (value != null) dst[tag] = value.clone();
+      }
+      for (final sub in src.sub.directories.entries) {
+        final subDst = img.IfdDirectory();
+        for (final tag in sub.value.keys) {
+          final value = sub.value[tag];
+          if (value != null) subDst[tag] = value.clone();
+        }
+        dst.sub[sub.key] = subDst;
+      }
+      copy[entry.key] = dst;
+    }
+    final thumb = exif.thumbnailData;
+    if (thumb != null) copy.thumbnailData = Uint8List.fromList(thumb);
+    return copy;
+  }
+
+  /// 按选项决定保留哪些 EXIF：只有总开关开启、命中可选年份且至少勾选一项时才返回筛选后的副本。
+  ///
+  /// 未勾选的标签（如 GPS 坐标、设备/镜头序列号、MakerNote、用户注释）不会写入输出；
+  /// 方向标签重置为 1，缩略图始终移除。全部关闭或年份不匹配时返回 null 走清除逻辑。
   static img.ExifData? _preserveExif(
     img.ExifData? exif,
     CompressionOptions options,
   ) {
     if (!options.keepExif || exif == null || exif.isEmpty) return null;
+    if (!options.keepExifTime &&
+        !options.keepExifCamera &&
+        !options.keepExifGps &&
+        !options.keepExifOther) {
+      return null;
+    }
     final year = options.keepExifYear;
     if (year != null) {
       final date = _exifDateString(exif);
@@ -699,12 +761,83 @@ class TargetCompressor {
           date != null && date.length >= 4 ? int.tryParse(date.substring(0, 4)) : null;
       if (shotYear != year) return null;
     }
-    final copy = img.ExifData.from(exif);
+
+    final srcIfd0 = exif.directories['ifd0'];
+    final srcExif = srcIfd0?.sub.directories['exif'];
+    final out = img.ExifData();
+    var copiedAny = false;
+
+    void copySelected(
+      img.IfdDirectory? src,
+      img.IfdDirectory dst,
+      Set<int> selected,
+      Set<int> known,
+    ) {
+      if (src == null) return;
+      for (final tag in src.keys) {
+        if (!selected.contains(tag)) continue;
+        final value = src[tag];
+        if (value == null) continue;
+        dst[tag] = value.clone();
+        copiedAny = true;
+      }
+    }
+
+    void copyOther(
+      img.IfdDirectory? src,
+      img.IfdDirectory dst,
+      Set<int> known,
+    ) {
+      if (src == null || !options.keepExifOther) return;
+      for (final tag in src.keys) {
+        if (known.contains(tag) || _exifStructuralTags.contains(tag)) continue;
+        final value = src[tag];
+        if (value == null) continue;
+        dst[tag] = value.clone();
+        copiedAny = true;
+      }
+    }
+
+    const knownIfd0 = {..._timeIfd0Tags, ..._cameraIfd0Tags};
+    const knownExif = {..._timeExifTags, ..._cameraExifTags};
+
+    if (options.keepExifTime) {
+      copySelected(srcIfd0, out.imageIfd, _timeIfd0Tags, knownIfd0);
+      copySelected(srcExif, out.exifIfd, _timeExifTags, knownExif);
+    }
+    if (options.keepExifCamera) {
+      copySelected(srcIfd0, out.imageIfd, _cameraIfd0Tags, knownIfd0);
+      copySelected(srcExif, out.exifIfd, _cameraExifTags, knownExif);
+    }
+    if (options.keepExifGps) {
+      final srcGps = srcIfd0?.sub.directories['gps'];
+      if (srcGps != null) {
+        for (final tag in srcGps.keys) {
+          final value = srcGps[tag];
+          if (value == null) continue;
+          out.gpsIfd[tag] = value.clone();
+          copiedAny = true;
+        }
+      }
+    }
+    if (options.keepExifOther) {
+      copyOther(srcIfd0, out.imageIfd, knownIfd0);
+      copyOther(srcExif, out.exifIfd, knownExif);
+      final srcInterop = srcIfd0?.sub.directories['interop'];
+      if (srcInterop != null) {
+        for (final tag in srcInterop.keys) {
+          final value = srcInterop[tag];
+          if (value == null) continue;
+          out.interopIfd[tag] = value.clone();
+          copiedAny = true;
+        }
+      }
+    }
+    if (!copiedAny) return null;
     // 像素已经旋正，方向必须为 1，避免相册再次旋转。
-    copy.imageIfd.orientation = 1;
-    copy.thumbnailData = null;
-    if (copy.containsKey('ifd1')) copy['ifd1'].orientation = 1;
-    return copy;
+    out.imageIfd.orientation = 1;
+    out.thumbnailData = null;
+    return out;
   }
 
   /// 依次读取 DateTimeOriginal / DateTimeDigitized / DateTime。
@@ -731,6 +864,83 @@ class TargetCompressor {
   static void _stripMetadata(img.Image im) {
     im.exif = img.ExifData();
     im.iccProfile = null;
+  }
+
+  /// 原样保留（passthrough）是否会绕过用户关闭/限定的 EXIF 清理。
+  ///
+  /// - 原文件不含元数据：可以安全原样保留；
+  /// - 原文件含元数据：只有用户明确勾选了全部 EXIF 分类且不按年份筛选时才允许原样保留，
+  ///   否则必须重新编码，避免默认关闭或只保留拍摄时间时把 GPS、序列号等一起带出去。
+  static bool _passthroughKeepsPrivacy(
+    Uint8List input,
+    CompressionOptions options,
+  ) {
+    if (!_hasMetadata(input)) return true;
+    return options.keepExif &&
+        options.keepExifTime &&
+        options.keepExifCamera &&
+        options.keepExifGps &&
+        options.keepExifOther &&
+        options.keepExifYear == null;
+  }
+
+  /// 判断文件是否可能带有 EXIF / ICC / 文本注释等元数据。
+  /// 无法廉价确认的 TIFF 一律按“可能含元数据”处理，宁可多编码一次也不泄漏隐私。
+  static bool _hasMetadata(Uint8List b) {
+    // JPEG
+    if (b.length >= 2 && b[0] == 0xFF && b[1] == 0xD8) {
+      return _probeJpeg(b).hasMetadata;
+    }
+    // PNG：扫描块类型，eXIf / iCCP / tEXt / zTXt / iTXt 都视为元数据。
+    if (b.length >= 8 &&
+        b[0] == 0x89 &&
+        b[1] == 0x50 &&
+        b[2] == 0x4E &&
+        b[3] == 0x47) {
+      var i = 8;
+      while (i + 12 <= b.length) {
+        final len = (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
+        final type = String.fromCharCodes(b.sublist(i + 4, i + 8));
+        if (type == 'eXIf' ||
+            type == 'iCCP' ||
+            type == 'tEXt' ||
+            type == 'zTXt' ||
+            type == 'iTXt') {
+          return true;
+        }
+        if (type == 'IEND') break;
+        if (len < 0 || i + 12 + len > b.length) break;
+        i += 12 + len;
+      }
+      return false;
+    }
+    // WebP：RIFF 中的 EXIF / XMP / ICCP 块。
+    if (b.length >= 20 &&
+        b[0] == 0x52 &&
+        b[1] == 0x49 &&
+        b[2] == 0x46 &&
+        b[3] == 0x46 &&
+        b[8] == 0x57 &&
+        b[9] == 0x45 &&
+        b[10] == 0x42 &&
+        b[11] == 0x50) {
+      var i = 12;
+      while (i + 8 <= b.length) {
+        final type = String.fromCharCodes(b.sublist(i, i + 4));
+        final len = b[i + 4] | (b[i + 5] << 8) | (b[i + 6] << 16) | (b[i + 7] << 24);
+        if (type == 'EXIF' || type == 'XMP ' || type == 'ICCP') return true;
+        if (len < 0) break;
+        i += 8 + len + (len & 1);
+      }
+      return false;
+    }
+    // TIFF：可能包含完整 EXIF/GPS，按含元数据处理。
+    if (b.length >= 4 &&
+        ((b[0] == 0x49 && b[1] == 0x49 && b[2] == 0x2A && b[3] == 0x00) ||
+            (b[0] == 0x4D && b[1] == 0x4D && b[2] == 0x00 && b[3] == 0x2A))) {
+      return true;
+    }
+    return false;
   }
 
   /// 只读 JPEG 的文件头标记，判断能否在「阅读优化」里原样复用：

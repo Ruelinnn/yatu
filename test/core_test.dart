@@ -721,7 +721,7 @@ void main() {
     });
   });
 
-  group('EXIF 保留', () {
+  group('EXIF 隐私保护', () {
     // image 包解码 JPEG 时会自动旋正并清掉 orientation 标签，
     // 所以方向标签必须直接解析输出的 APP1/EXIF 原始字节来验证。
     img.ExifData extractRawExif(Uint8List bytes) {
@@ -739,6 +739,19 @@ void main() {
       return img.ExifData();
     }
 
+    bool hasRawExif(Uint8List bytes) {
+      for (var i = 0; i + 10 < bytes.length; i++) {
+        if (bytes[i] == 0xFF && bytes[i + 1] == 0xE1) {
+          final len = (bytes[i + 2] << 8) | bytes[i + 3];
+          if (bytes.length >= i + 2 + len &&
+              String.fromCharCodes(bytes.sublist(i + 4, i + 10)) == 'Exif\x00\x00') {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
     Uint8List makeExifJpeg() {
       final image = img.Image(width: 640, height: 480);
       for (var y = 0; y < 480; y++) {
@@ -749,9 +762,15 @@ void main() {
       final exif = img.ExifData();
       exif.imageIfd.orientation = 6;
       exif.imageIfd.model = 'TestCam';
+      exif.imageIfd.make = 'TestMake';
       exif.imageIfd[0x0132] = '2025:05:06 07:08:09';
+      exif.imageIfd[0xFDE9] = 'CAM-SN-999';
       exif.exifIfd[0x9003] = '2025:05:06 07:08:09';
       exif.exifIfd[0x9004] = '2025:05:06 07:08:09';
+      exif.exifIfd[0xA434] = 'TestLens 50mm';
+      exif.exifIfd[0xA435] = 'LENS-SN-888';
+      exif.exifIfd[0x927C] = <int>[1, 2, 3, 4]; // MakerNote
+      exif.exifIfd[0x9286] = <int>[65, 66, 67]; // UserComment
       exif.gpsIfd.gpsLatitudeRef = 'N';
       exif.gpsIfd.gpsLatitude = 23.5;
       exif.gpsIfd.gpsLongitudeRef = 'E';
@@ -760,17 +779,19 @@ void main() {
       return img.encodeJpg(image, quality: 95);
     }
 
-    test('默认关闭时清除 EXIF 与 GPS', () {
+    test('默认关闭时清除 EXIF、GPS、序列号与 MakerNote', () {
       final out = TargetCompressor.compressToTarget(
         makeExifJpeg(),
         name: 'photo.jpg',
         options: const CompressionOptions(targetBytes: 1, autoTarget: true),
       );
+      expect(hasRawExif(out.bytes), isFalse);
       final decoded = img.decodeImage(out.bytes)!;
       expect(decoded.exif.isEmpty, isTrue);
+      expect(decoded.exif.gpsIfd.containsKey(0x0002), isFalse);
     });
 
-    test('开启后保留拍摄时间、相机参数与 GPS，方向重置为 1', () {
+    test('开启后默认只保留拍摄时间与相机参数，不含 GPS / 序列号 / MakerNote / 注释', () {
       final out = TargetCompressor.compressToTarget(
         makeExifJpeg(),
         name: 'photo.jpg',
@@ -785,12 +806,106 @@ void main() {
       final rawExif = extractRawExif(out.bytes);
       expect(rawExif.imageIfd.orientation, 1);
       final decoded = img.decodeImage(out.bytes)!;
+      // 拍摄时间
       expect(decoded.exif.exifIfd[0x9003]?.toString(), contains('2025:05:06 07:08:09'));
       expect(decoded.exif.exifIfd[0x9004]?.toString(), contains('2025:05:06 07:08:09'));
       expect(decoded.exif.imageIfd[0x0132]?.toString(), contains('2025:05:06 07:08:09'));
+      // 相机参数
       expect(decoded.exif.imageIfd[0x0110]?.toString(), 'TestCam');
+      expect(decoded.exif.exifIfd[0xA434]?.toString(), 'TestLens 50mm');
+      // 默认不保留的敏感项
+      expect(decoded.exif.gpsIfd.containsKey(0x0002), isFalse);
+      expect(decoded.exif.gpsIfd.gpsLatitude, isNull);
+      expect(decoded.exif.imageIfd.containsKey(0xFDE9), isFalse);
+      expect(decoded.exif.exifIfd.containsKey(0xA435), isFalse);
+      expect(decoded.exif.exifIfd.containsKey(0x927C), isFalse);
+      expect(decoded.exif.exifIfd.containsKey(0x9286), isFalse);
+    });
+
+    test('细分选项：只保留拍摄时间时丢弃相机参数与 GPS', () {
+      final out = TargetCompressor.compressToTarget(
+        makeExifJpeg(),
+        name: 'photo.jpg',
+        options: const CompressionOptions(
+          targetBytes: 1,
+          autoTarget: true,
+          keepExif: true,
+          keepExifTime: true,
+          keepExifCamera: false,
+          keepExifGps: false,
+          keepExifOther: false,
+        ),
+      );
+      final decoded = img.decodeImage(out.bytes)!;
+      expect(decoded.exif.exifIfd[0x9003]?.toString(), contains('2025'));
+      expect(decoded.exif.imageIfd.containsKey(0x0110), isFalse);
+      expect(decoded.exif.exifIfd.containsKey(0xA434), isFalse);
+      expect(decoded.exif.gpsIfd.isEmpty, isTrue);
+    });
+
+    test('细分选项：只保留 GPS 时只写定位信息', () {
+      final out = TargetCompressor.compressToTarget(
+        makeExifJpeg(),
+        name: 'photo.jpg',
+        options: const CompressionOptions(
+          targetBytes: 1,
+          autoTarget: true,
+          keepExif: true,
+          keepExifTime: false,
+          keepExifCamera: false,
+          keepExifGps: true,
+          keepExifOther: false,
+        ),
+      );
+      final decoded = img.decodeImage(out.bytes)!;
       expect(decoded.exif.gpsIfd.gpsLatitude, closeTo(23.5, 0.001));
       expect(decoded.exif.gpsIfd.gpsLongitude, closeTo(116.5, 0.001));
+      expect(decoded.exif.exifIfd[0x9003], isNull);
+      expect(decoded.exif.imageIfd.containsKey(0x0110), isFalse);
+      expect(decoded.exif.exifIfd.containsKey(0x927C), isFalse);
+    });
+
+    test('显式勾选“其他扩展信息”才保留序列号与 MakerNote', () {
+      final out = TargetCompressor.compressToTarget(
+        makeExifJpeg(),
+        name: 'photo.jpg',
+        options: const CompressionOptions(
+          targetBytes: 1,
+          autoTarget: true,
+          keepExif: true,
+          keepExifTime: false,
+          keepExifCamera: false,
+          keepExifGps: false,
+          keepExifOther: true,
+        ),
+      );
+      final decoded = img.decodeImage(out.bytes)!;
+      expect(decoded.exif.imageIfd[0xFDE9]?.toString(), 'CAM-SN-999');
+      expect(decoded.exif.exifIfd[0xA435]?.toString(), 'LENS-SN-888');
+      expect(decoded.exif.exifIfd.containsKey(0x927C), isTrue);
+      expect(decoded.exif.exifIfd.containsKey(0x9286), isTrue);
+      // 未勾选的时间、相机参数与 GPS 仍被丢弃
+      expect(decoded.exif.exifIfd.containsKey(0x9003), isFalse);
+      expect(decoded.exif.imageIfd.containsKey(0x0110), isFalse);
+      expect(decoded.exif.gpsIfd.isEmpty, isTrue);
+    });
+
+    test('所有细分项都关闭时不写入任何 EXIF', () {
+      final out = TargetCompressor.compressToTarget(
+        makeExifJpeg(),
+        name: 'photo.jpg',
+        options: const CompressionOptions(
+          targetBytes: 1,
+          autoTarget: true,
+          keepExif: true,
+          keepExifTime: false,
+          keepExifCamera: false,
+          keepExifGps: false,
+          keepExifOther: false,
+        ),
+      );
+      expect(hasRawExif(out.bytes), isFalse);
+      expect(img.decodeImage(out.bytes)!.exif.isEmpty, isTrue);
     });
 
     test('keepExifYear 仅匹配拍摄年份时保留', () {
@@ -804,6 +919,7 @@ void main() {
           keepExifYear: 2024,
         ),
       );
+      expect(hasRawExif(mismatch.bytes), isFalse);
       expect(img.decodeImage(mismatch.bytes)!.exif.isEmpty, isTrue);
 
       final match = TargetCompressor.compressToTarget(
@@ -813,16 +929,18 @@ void main() {
           targetBytes: 1,
           autoTarget: true,
           keepExif: true,
+          keepExifGps: true,
           keepExifYear: 2025,
         ),
       );
       final rawExif = extractRawExif(match.bytes);
       expect(rawExif.imageIfd.orientation, 1);
       final decoded = img.decodeImage(match.bytes)!;
+      expect(decoded.exif.exifIfd[0x9003]?.toString(), contains('2025'));
       expect(decoded.exif.gpsIfd.gpsLatitude, closeTo(23.5, 0.001));
     });
 
-    test('阅读优化开启保留时不清掉拍摄时间', () {
+    test('阅读优化开启保留时按细分项写回，方向重置且不含 GPS', () {
       final out = TargetCompressor.compressToTarget(
         makeExifJpeg(),
         name: 'photo.jpg',
@@ -836,18 +954,114 @@ void main() {
       expect(rawExif.imageIfd.orientation, 1);
       final decoded = img.decodeImage(out.bytes)!;
       expect(decoded.exif.exifIfd[0x9003]?.toString(), contains('2025'));
+      expect(decoded.exif.gpsIfd.isEmpty, isTrue);
     });
 
-    test('content-preset 相等性与 copyWith 覆盖 keepExif', () {
+    test('默认关闭时，原本可直通的达标原图也会重新编码以清除 EXIF', () {
+      final input = makeExifJpeg();
+      final out = TargetCompressor.compressToTarget(
+        input,
+        name: 'photo.jpg',
+        options: const CompressionOptions(targetBytes: 10 * 1024 * 1024),
+      );
+      expect(out.passthrough, isFalse);
+      expect(hasRawExif(out.bytes), isFalse);
+      expect(img.decodeImage(out.bytes)!.exif.isEmpty, isTrue);
+    });
+
+    test('只保留拍摄时间时，原本可直通的原图同样重新编码过滤 EXIF', () {
+      final out = TargetCompressor.compressToTarget(
+        makeExifJpeg(),
+        name: 'photo.jpg',
+        options: const CompressionOptions(
+          targetBytes: 10 * 1024 * 1024,
+          keepExif: true,
+          keepExifTime: true,
+          keepExifCamera: false,
+        ),
+      );
+      expect(out.passthrough, isFalse);
+      final decoded = img.decodeImage(out.bytes)!;
+      expect(decoded.exif.exifIfd[0x9003]?.toString(), contains('2025'));
+      expect(decoded.exif.gpsIfd.isEmpty, isTrue);
+      expect(decoded.exif.imageIfd.containsKey(0x0110), isFalse);
+    });
+
+    test('PNG 输出不写入 EXIF', () {
+      final png = img.encodePng(img.Image(width: 64, height: 64));
+      final out = TargetCompressor.compressToTarget(
+        png,
+        name: 'a.png',
+        options: const CompressionOptions(targetBytes: 1, autoTarget: true),
+      );
+      expect(out.format, 'png');
+      expect(img.decodeImage(out.bytes)!.exif.isEmpty, isTrue);
+    });
+
+    test('content-preset 相等性与 copyWith 覆盖 EXIF 细分选项', () {
       const base = CompressionOptions(targetBytes: 1024);
       expect(base.keepExif, isFalse);
+      expect(base.keepExifTime, isTrue);
+      expect(base.keepExifCamera, isTrue);
+      expect(base.keepExifGps, isFalse);
+      expect(base.keepExifOther, isFalse);
       expect(base.keepExifYear, isNull);
-      final kept = base.copyWith(keepExif: true, keepExifYear: 2025);
+      final kept = base.copyWith(keepExif: true, keepExifGps: true, keepExifYear: 2025);
       expect(kept.keepExif, isTrue);
+      expect(kept.keepExifGps, isTrue);
       expect(kept.keepExifYear, 2025);
       expect(kept, isNot(base));
-      expect(kept, base.copyWith(keepExif: true, keepExifYear: 2025));
+      expect(kept, base.copyWith(keepExif: true, keepExifGps: true, keepExifYear: 2025));
       expect(kept.copyWith(clearKeepExifYear: true).keepExifYear, isNull);
+    });
+  });
+
+  group('漫画 4:4:4 编码复用', () {
+    img.Image makeComic(int w, int h) {
+      final im = img.Image(width: w, height: h);
+      for (var y = 0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final line = (x ~/ 24 + y ~/ 24) % 2 == 0 && (x % 24 < 2 || y % 24 < 2);
+          final r = line ? 20 : (x < w ~/ 2 ? 245 : 230);
+          final g = line ? 20 : (y < h ~/ 2 ? 240 : 120);
+          final b = line ? 20 : (x % 80 < 40 ? 235 : 60);
+          im.setPixelRgb(x, y, r, g, b);
+        }
+      }
+      return im;
+    }
+
+    test('4:4:4 结果满足体积要求时只编码一次并直接复用', () {
+      final original = img.encodeJpg(makeComic(800, 600), quality: 95);
+      TargetCompressor.debugJpegEncodeCount = 0;
+      final out = TargetCompressor.compressToTarget(
+        original,
+        name: 'comic.jpg',
+        options: const CompressionOptions(
+          targetBytes: 1,
+          autoTarget: true,
+          preset: ContentPreset.comic,
+        ),
+      );
+      expect(out.format, 'jpeg');
+      expect(TargetCompressor.debugJpegEncodeCount, 1);
+      expect(out.quality, kComicAutoQuality);
+    });
+
+    test('4:4:4 超出原图体积时才降级为 4:2:0，编码两次', () {
+      // 低质量小体积原图：高质量 4:4:4 必然大于原图，触发 4:2:0 重编码。
+      final original = img.encodeJpg(makeComic(800, 600), quality: 10);
+      TargetCompressor.debugJpegEncodeCount = 0;
+      TargetCompressor.compressToTarget(
+        original,
+        name: 'comic.jpg',
+        options: const CompressionOptions(
+          targetBytes: 1,
+          autoTarget: true,
+          preset: ContentPreset.comic,
+        ),
+      );
+      expect(TargetCompressor.debugJpegEncodeCount, 2);
     });
   });
 

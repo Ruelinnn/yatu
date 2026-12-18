@@ -44,6 +44,10 @@ class CompressionOptions {
     this.format = OutputFormat.auto,
     this.preset = ContentPreset.general,
     this.keepExif = false,
+    this.keepExifTime = true,
+    this.keepExifCamera = true,
+    this.keepExifGps = false,
+    this.keepExifOther = false,
     this.keepExifYear,
     this.maxLongEdge,
     this.minQuality = 40,
@@ -62,10 +66,25 @@ class CompressionOptions {
   /// 内容预设，决定自动模式的默认长边、JPEG 质量与缩放插值。
   final ContentPreset preset;
 
-  /// 压缩时保留 EXIF（拍摄时间、相机参数与定位），方向标签强制重置为 1。
+  /// 总开关：是否保留 EXIF。默认关闭；关闭时重新编码会清除 EXIF 与 ICC。
+  ///
+  /// 开启后只保留下面四项中明确勾选的内容，未勾选的标签一律丢弃；
+  /// 方向标签会重置为 1，缩略图始终移除。
   final bool keepExif;
 
-  /// 仅保留指定拍摄年份的 EXIF；null 表示不按年份筛选。
+  /// 保留拍摄时间类标签（DateTime / DateTimeOriginal / DateTimeDigitized / 时区与亚秒）。
+  final bool keepExifTime;
+
+  /// 保留相机与拍摄参数（厂商/机型、曝光、光圈、ISO、焦距、镜头型号等）。
+  final bool keepExifCamera;
+
+  /// 是否保留 GPS 定位信息。默认关闭。
+  final bool keepExifGps;
+
+  /// 保留其他扩展信息（厂商私有 MakerNote、设备/镜头序列号、用户注释等）。默认关闭。
+  final bool keepExifOther;
+
+  /// 仅当拍摄年份等于该值时保留 EXIF；null 表示不按年份筛选。
   final int? keepExifYear;
 
   /// 输出图片长边上限；null 表示不限制。
@@ -88,6 +107,10 @@ class CompressionOptions {
     OutputFormat? format,
     ContentPreset? preset,
     bool? keepExif,
+    bool? keepExifTime,
+    bool? keepExifCamera,
+    bool? keepExifGps,
+    bool? keepExifOther,
     int? keepExifYear,
     bool clearKeepExifYear = false,
     int? maxLongEdge,
@@ -102,6 +125,10 @@ class CompressionOptions {
       format: format ?? this.format,
       preset: preset ?? this.preset,
       keepExif: keepExif ?? this.keepExif,
+      keepExifTime: keepExifTime ?? this.keepExifTime,
+      keepExifCamera: keepExifCamera ?? this.keepExifCamera,
+      keepExifGps: keepExifGps ?? this.keepExifGps,
+      keepExifOther: keepExifOther ?? this.keepExifOther,
       keepExifYear:
           clearKeepExifYear ? null : (keepExifYear ?? this.keepExifYear),
       maxLongEdge: clearMaxLongEdge ? null : (maxLongEdge ?? this.maxLongEdge),
@@ -119,6 +146,10 @@ class CompressionOptions {
       other.format == format &&
       other.preset == preset &&
       other.keepExif == keepExif &&
+      other.keepExifTime == keepExifTime &&
+      other.keepExifCamera == keepExifCamera &&
+      other.keepExifGps == keepExifGps &&
+      other.keepExifOther == keepExifOther &&
       other.keepExifYear == keepExifYear &&
       other.maxLongEdge == maxLongEdge &&
       other.minQuality == minQuality &&
@@ -126,9 +157,22 @@ class CompressionOptions {
       other.readerOptimize == readerOptimize;
 
   @override
-  int get hashCode => Object.hash(targetBytes, sizeMode, format, preset,
-      keepExif, keepExifYear, maxLongEdge, minQuality, autoTarget,
-      readerOptimize);
+  int get hashCode => Object.hash(
+        targetBytes,
+        sizeMode,
+        format,
+        preset,
+        keepExif,
+        keepExifTime,
+        keepExifCamera,
+        keepExifGps,
+        keepExifOther,
+        keepExifYear,
+        maxLongEdge,
+        minQuality,
+        autoTarget,
+        readerOptimize,
+      );
 }
 
 /// 一个待处理的压缩包。

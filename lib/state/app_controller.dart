@@ -117,7 +117,11 @@ class AppController extends ChangeNotifier {
   OutputFormat _format = OutputFormat.auto;
   ContentPreset _contentPreset = ContentPreset.general;
   bool _keepExif = false;
-  bool _keepExifTouched = false;
+  bool _keepExifTime = true;
+  bool _keepExifCamera = true;
+  bool _keepExifGps = false;
+  bool _keepExifOther = false;
+  int? _keepExifYear;
   int? _maxLongEdge;
   bool _outputSameFolder = true;
   OutputArchive _outputArchive = OutputArchive.follow;
@@ -132,6 +136,11 @@ class AppController extends ChangeNotifier {
   OutputFormat get format => _format;
   ContentPreset get contentPreset => _contentPreset;
   bool get keepExif => _keepExif;
+  bool get keepExifTime => _keepExifTime;
+  bool get keepExifCamera => _keepExifCamera;
+  bool get keepExifGps => _keepExifGps;
+  bool get keepExifOther => _keepExifOther;
+  int? get keepExifYear => _keepExifYear;
   int? get maxLongEdge => _maxLongEdge;
 
   /// 是否把结果输出到原压缩包所在文件夹（默认开）。
@@ -166,6 +175,11 @@ class AppController extends ChangeNotifier {
         format: _format,
         preset: _contentPreset,
         keepExif: _keepExif,
+        keepExifTime: _keepExifTime,
+        keepExifCamera: _keepExifCamera,
+        keepExifGps: _keepExifGps,
+        keepExifOther: _keepExifOther,
+        keepExifYear: _keepExifYear,
         maxLongEdge: _maxLongEdge,
         autoTarget: _autoTarget,
         readerOptimize: _readerOptimize,
@@ -220,19 +234,49 @@ class AppController extends ChangeNotifier {
     if (_contentPreset == preset) return;
     _contentPreset = preset;
     _prefs.setString('content_preset', preset.name);
-    // 切到普通照片且用户尚未手动设置过开关时，默认保留 EXIF。
-    if (preset == ContentPreset.photo && !_keepExifTouched && !_keepExif) {
-      _keepExif = true;
-      _prefs.setBool('keep_exif', true);
-    }
+    // 预设只影响清晰度与缩放策略，不得自动开启 EXIF 保留；是否保留由用户明确选择。
     notifyListeners();
   }
 
   void setKeepExif(bool enabled) {
-    _keepExifTouched = true;
     if (_keepExif == enabled) return;
     _keepExif = enabled;
-    _prefs.setBool('keep_exif', enabled);
+    _prefs.setBool('keep_exif_enabled', enabled);
+    notifyListeners();
+  }
+
+  void setKeepExifTime(bool enabled) {
+    if (_keepExifTime == enabled) return;
+    _keepExifTime = enabled;
+    _prefs.setBool('keep_exif_time', enabled);
+    notifyListeners();
+  }
+
+  void setKeepExifCamera(bool enabled) {
+    if (_keepExifCamera == enabled) return;
+    _keepExifCamera = enabled;
+    _prefs.setBool('keep_exif_camera', enabled);
+    notifyListeners();
+  }
+
+  void setKeepExifGps(bool enabled) {
+    if (_keepExifGps == enabled) return;
+    _keepExifGps = enabled;
+    _prefs.setBool('keep_exif_gps', enabled);
+    notifyListeners();
+  }
+
+  void setKeepExifOther(bool enabled) {
+    if (_keepExifOther == enabled) return;
+    _keepExifOther = enabled;
+    _prefs.setBool('keep_exif_other', enabled);
+    notifyListeners();
+  }
+
+  void setKeepExifYear(int? year) {
+    if (_keepExifYear == year) return;
+    _keepExifYear = year;
+    _prefs.setInt('keep_exif_year', year ?? 0);
     notifyListeners();
   }
 
@@ -424,9 +468,14 @@ class AppController extends ChangeNotifier {
       'comic' => ContentPreset.comic,
       _ => ContentPreset.general,
     };
-    final savedKeepExif = _prefs.getBool('keep_exif');
-    _keepExifTouched = savedKeepExif != null;
-    _keepExif = savedKeepExif ?? (_contentPreset == ContentPreset.photo);
+    // 使用新的设置键：旧版本“普通照片自动开启”的状态不再沿用，所有用户默认关闭 EXIF。
+    _keepExif = _prefs.getBool('keep_exif_enabled') ?? false;
+    _keepExifTime = _prefs.getBool('keep_exif_time') ?? true;
+    _keepExifCamera = _prefs.getBool('keep_exif_camera') ?? true;
+    _keepExifGps = _prefs.getBool('keep_exif_gps') ?? false;
+    _keepExifOther = _prefs.getBool('keep_exif_other') ?? false;
+    final savedExifYear = _prefs.getInt('keep_exif_year') ?? 0;
+    _keepExifYear = savedExifYear > 0 ? savedExifYear : null;
     final edge = _prefs.getInt('max_long_edge') ?? 0;
     _maxLongEdge = edge > 0 ? edge : null;
     _outputSameFolder = _prefs.getBool('output_same_folder') ?? true;
@@ -709,8 +758,11 @@ class AppController extends ChangeNotifier {
       } on ArchiveFormatException catch (e) {
         _jobErrors.add('${item.name}：${e.message}');
       } catch (e) {
-        _jobErrors.add(
-            '${item.name}：${friendlyFileError(e, fallback: '压缩失败，请确认存储空间充足且输出文件未被其他程序占用')}');
+        final msg = e is OutputReplaceException
+            ? e.message
+            : friendlyFileError(
+                e, fallback: '压缩失败，请确认存储空间充足且输出文件未被其他程序占用');
+        _jobErrors.add('${item.name}：$msg');
       }
       notifyListeners();
     }

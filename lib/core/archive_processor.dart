@@ -26,6 +26,29 @@ class TaskCancelledException implements Exception {
   const TaskCancelledException();
 }
 
+/// 输出文件替换失败。
+///
+/// [backupPath] 非空表示原输出文件已被改名备份，但恢复失败；
+/// 备份文件必须保留在磁盘上，交由用户手动恢复，任何清理逻辑都不得删除它。
+class OutputReplaceException implements Exception {
+  const OutputReplaceException(
+    this.message, {
+    this.backupPath,
+    this.cause,
+  });
+
+  final String message;
+
+  /// 恢复失败时保留的原文件备份完整路径；未产生备份或已恢复时为 null。
+  final String? backupPath;
+
+  /// 底层文件系统异常，便于排查。
+  final Object? cause;
+
+  @override
+  String toString() => message;
+}
+
 /// 快速扫描压缩包内容（只读 zip 目录，不解压图片）。
 ArchiveSummary scanArchive(String path) {
   final reader = ZipReader.open(path);
@@ -451,7 +474,8 @@ Future<ArchiveResult> processArchive(
         if (f.existsSync()) f.deleteSync();
       } catch (_) {}
     }
-    for (final path in [...workParts, '${job.outputPath}.bak']) {
+    // 只清理自己的临时分卷；.bak 是用户原文件的备份，恢复失败时必须保留，绝不能在这里删除。
+    for (final path in workParts) {
       try {
         final part = File(path);
         if (part.existsSync()) part.deleteSync();
@@ -525,32 +549,86 @@ bool _looksCorrupt(String message) {
 ///
 /// 直接 rename 覆盖目标：POSIX 下为原子替换，Windows 下由 Dart 以替换方式移动文件。
 /// 若目标存在且直接替换失败（如 Windows 下被其他程序占用），退回“旧文件改名备份 → 换入 →
-/// 删除备份”的流程；换入失败时恢复备份，保证已有输出文件不被破坏。
-void replaceOutputFile(String partPath, String outputPath) {
-  final part = File(partPath);
+/// 删除备份”的流程：
+/// - 换入成功：尽力删除备份，返回；
+/// - 换入失败、备份恢复成功：抛出 [OutputReplaceException]（backupPath 为 null）；
+/// - 换入失败、备份恢复也失败：保留 `.bak` 备份文件不删除，抛出的异常带上备份路径，
+///   提示用户手动恢复，绝不静默丢失原文件。
+///
+/// [rename] 仅供测试注入失败场景；默认直接调用 `File.renameSync`。
+void replaceOutputFile(
+  String partPath,
+  String outputPath, {
+  void Function(String from, String to)? rename,
+}) {
+  final doRename = rename ?? (String from, String to) => File(from).renameSync(to);
   final target = File(outputPath);
   try {
-    part.renameSync(outputPath);
+    doRename(partPath, outputPath);
     return;
-  } on FileSystemException {
-    if (!target.existsSync()) rethrow;
+  } on FileSystemException catch (e) {
+    if (!target.existsSync()) {
+      throw OutputReplaceException(
+        '无法写入输出文件：${friendlyFileError(e, fallback: '写入失败，请检查输出目录')}',
+        cause: e,
+      );
+    }
   }
-  final backup = File('$outputPath.bak');
-  if (backup.existsSync()) backup.deleteSync();
-  target.renameSync(backup.path);
+
+  // 不覆盖已有备份：若之前恢复失败留下的 .bak 还在，换用 .bak.1 / .bak.2…
+  final backupPath = _uniqueBackupPath(outputPath);
+  final backup = File(backupPath);
   try {
-    part.renameSync(outputPath);
-  } catch (_) {
+    doRename(outputPath, backupPath);
+  } on FileSystemException catch (e) {
+    throw OutputReplaceException(
+      '无法替换输出文件：${friendlyFileError(e, fallback: '原文件无法备份，已保留未改动')}',
+      cause: e,
+    );
+  }
+
+  try {
+    doRename(partPath, outputPath);
+  } on FileSystemException catch (e) {
+    var restored = false;
     try {
       if (!target.existsSync() && backup.existsSync()) {
-        backup.renameSync(outputPath);
+        doRename(backupPath, outputPath);
+        restored = true;
       }
-    } catch (_) {}
-    rethrow;
+    } catch (_) {
+      restored = false;
+    }
+    if (restored) {
+      throw OutputReplaceException(
+        '无法替换输出文件：${friendlyFileError(e, fallback: '换入失败')}；原输出文件已恢复',
+        cause: e,
+      );
+    }
+    final reason = friendlyFileError(e, fallback: '换入失败');
+    throw OutputReplaceException(
+      '写入输出文件失败（$reason），且原输出文件恢复失败。原文件备份已保留在：$backupPath，'
+      '请排除占用或权限问题后，手动把备份改回原文件名',
+      backupPath: backupPath,
+      cause: e,
+    );
   }
+
+  // 换入成功后才清理备份；清理失败只留下一个无害的备份文件，不影响输出结果。
   try {
-    backup.deleteSync();
+    if (backup.existsSync()) backup.deleteSync();
   } catch (_) {}
+}
+
+/// 为 [outputPath] 选择一个尚不存在的备份名，避免覆盖上一次恢复失败留下的备份。
+String _uniqueBackupPath(String outputPath) {
+  final base = '$outputPath.bak';
+  if (!File(base).existsSync()) return base;
+  for (var i = 1; i < 10000; i++) {
+    final candidate = '$base.$i';
+    if (!File(candidate).existsSync()) return candidate;
+  }
+  return base;
 }
 
 String _describeImageError(Object e) {

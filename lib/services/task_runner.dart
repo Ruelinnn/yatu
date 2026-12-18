@@ -312,6 +312,8 @@ Future<void> _workerMain(List<Object?> args) async {
     reply.send(<String, Object?>{'type': 'cancelled'});
   } on ArchiveFormatException catch (e) {
     reply.send(<String, Object?>{'type': 'error', 'message': e.message});
+  } on OutputReplaceException catch (e) {
+    reply.send(<String, Object?>{'type': 'error', 'message': e.message});
   } catch (e) {
     reply.send(<String, Object?>{
       'type': 'error',

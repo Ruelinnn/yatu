@@ -822,7 +822,7 @@ void main() {
       await expectLater(
         processArchive(jobOf(zip, outDir.path, autoOpts),
             onProgress: (_) {}, cancel: CancelFlag()),
-        throwsA(isA<FileSystemException>()),
+        throwsA(isA<OutputReplaceException>()),
       );
       expect(File('${outDir.path}/keep.txt').readAsStringSync(), 'keep');
       expect(Directory('${outDir.path}.bak').existsSync(), isFalse);
@@ -839,6 +839,181 @@ void main() {
       expect(File('$outPath.bak').existsSync(), isFalse);
       expect(File('$outPath.part').existsSync(), isFalse);
       expect(verifyZipArchive(outPath), isNull);
+    });
+
+    test('替换失败路径不会删除已存在的 .bak 备份', () async {
+      final zip = write('replace_keep_bak.zip', buildZip([RawEntry(ascii('a.jpg'), jpegBytes())]));
+      final outPath = '${tmp.path}/replace_keep_bak_out.zip';
+      File(outPath).writeAsBytesSync(ascii('original'));
+      final backup = File('$outPath.bak')..writeAsBytesSync(ascii('precious-backup'));
+      await expectLater(
+        processArchive(
+          jobOf(zip, outPath, autoOpts),
+          onProgress: (_) {},
+          cancel: CancelFlag(),
+          replaceOutput: (part, output) =>
+              throw const OutputReplaceException('模拟换入失败'),
+        ),
+        throwsA(isA<OutputReplaceException>()),
+      );
+      expect(backup.existsSync(), isTrue);
+      expect(backup.readAsBytesSync(), ascii('precious-backup'));
+      expect(File('$outPath.part').existsSync(), isFalse);
+    });
+  });
+
+  group('replaceOutputFile 备份恢复安全', () {
+    late Directory dir;
+    late String partPath;
+    late String outPath;
+
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('replace_safety_');
+      partPath = '${dir.path}/out.zip.part';
+      outPath = '${dir.path}/out.zip';
+      File(partPath).writeAsBytesSync(ascii('NEW-CONTENT'));
+      File(outPath).writeAsBytesSync(ascii('OLD-CONTENT'));
+    });
+
+    tearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    test('第一次直接替换失败后走备份流程，换入成功并清理备份', () {
+      var calls = 0;
+      replaceOutputFile(partPath, outPath, rename: (from, to) {
+        calls++;
+        if (calls == 1) {
+          throw const FileSystemException('direct replace', '', OSError('being used by another process', 32));
+        }
+        File(from).renameSync(to);
+      });
+      expect(File(outPath).readAsBytesSync(), ascii('NEW-CONTENT'));
+      expect(File('$outPath.bak').existsSync(), isFalse);
+      expect(calls, 3);
+    });
+
+    test('换入失败但恢复成功：原文件内容恢复，异常提示已恢复且不保留备份', () {
+      var calls = 0;
+      late OutputReplaceException error;
+      try {
+        replaceOutputFile(partPath, outPath, rename: (from, to) {
+          calls++;
+          if (calls == 1 || calls == 3) {
+            throw const FileSystemException('rename failed', '', OSError('being used by another process', 32));
+          }
+          File(from).renameSync(to);
+        });
+        fail('应当抛出异常');
+      } on OutputReplaceException catch (e) {
+        error = e;
+      }
+      expect(calls, 4);
+      expect(File(outPath).readAsBytesSync(), ascii('OLD-CONTENT'));
+      expect(File('$outPath.bak').existsSync(), isFalse);
+      expect(error.backupPath, isNull);
+      expect(error.message, contains('原输出文件已恢复'));
+    });
+
+    test('换入失败且恢复也失败：备份文件必须保留并给出完整路径', () {
+      var calls = 0;
+      late OutputReplaceException error;
+      try {
+        replaceOutputFile(partPath, outPath, rename: (from, to) {
+          calls++;
+          // 第 1 次直接替换失败；第 3 次换入失败；第 4 次恢复失败。
+          if (calls == 1 || calls >= 3) {
+            throw const FileSystemException('rename failed', '', OSError('being used by another process', 32));
+          }
+          File(from).renameSync(to);
+        });
+        fail('应当抛出异常');
+      } on OutputReplaceException catch (e) {
+        error = e;
+      }
+      expect(calls, 4);
+      expect(error.backupPath, '$outPath.bak');
+      final backup = File(error.backupPath!);
+      expect(backup.existsSync(), isTrue);
+      expect(backup.readAsBytesSync(), ascii('OLD-CONTENT'));
+      expect(File(outPath).existsSync(), isFalse);
+      expect(error.message, contains('$outPath.bak'));
+      expect(error.message, contains('手动'));
+    });
+
+    test('已有旧备份不会被覆盖：新的失败备份使用 .bak.1', () {
+      final oldBackup = File('$outPath.bak')..writeAsBytesSync(ascii('OLDER-BACKUP'));
+      var calls = 0;
+      late OutputReplaceException error;
+      try {
+        replaceOutputFile(partPath, outPath, rename: (from, to) {
+          calls++;
+          if (calls == 1 || calls >= 3) {
+            throw const FileSystemException('rename failed', '', OSError('being used by another process', 32));
+          }
+          File(from).renameSync(to);
+        });
+        fail('应当抛出异常');
+      } on OutputReplaceException catch (e) {
+        error = e;
+      }
+      expect(error.backupPath, '$outPath.bak.1');
+      expect(oldBackup.readAsBytesSync(), ascii('OLDER-BACKUP'));
+      expect(File('$outPath.bak.1').readAsBytesSync(), ascii('OLD-CONTENT'));
+    });
+
+    test('目标被占用 / 权限不足时转换为可读中文提示', () {
+      OutputReplaceException capture(void Function(String, String) rename) {
+        try {
+          replaceOutputFile(partPath, outPath, rename: rename);
+        } on OutputReplaceException catch (e) {
+          return e;
+        }
+        fail('应当抛出 OutputReplaceException');
+      }
+
+      var calls = 0;
+      final occupied = capture((from, to) {
+        calls++;
+        // 第 1 次直接替换被占用；第 2 次备份改名成功；第 3 次换入与第 4 次恢复仍被占用。
+        if (calls == 1 || calls >= 3) {
+          throw const FileSystemException('rename', '', OSError('being used by another process', 32));
+        }
+        File(from).renameSync(to);
+      });
+      expect(occupied.message, contains('占用'));
+      expect(occupied.message, contains('原输出文件恢复失败'));
+      expect(occupied.backupPath, '$outPath.bak');
+      expect(File(occupied.backupPath!).existsSync(), isTrue);
+
+      // 清理占用测试留下的备份并重建原文件，再验证权限错误
+      File('$outPath.bak').deleteSync();
+      File(outPath).writeAsBytesSync(ascii('OLD-CONTENT'));
+      calls = 0;
+      final denied = capture((from, to) {
+        calls++;
+        if (calls == 1 || calls >= 3) {
+          throw const FileSystemException('rename', '', OSError('Access is denied', 5));
+        }
+        File(from).renameSync(to);
+      });
+      expect(denied.message, contains('没有写入权限'));
+      expect(denied.backupPath, '$outPath.bak');
+      expect(File(denied.backupPath!).existsSync(), isTrue);
+    });
+
+    test('目标路径被目录占用时直接失败，不产生备份也不破坏目录内容', () {
+      final dirTarget = Directory('${dir.path}/busy.zip')..createSync();
+      File('${dirTarget.path}/keep.txt').writeAsStringSync('keep');
+      File('${dirTarget.path}.part').writeAsBytesSync(ascii('NEW'));
+      expect(
+        () => replaceOutputFile('${dirTarget.path}.part', dirTarget.path),
+        throwsA(isA<OutputReplaceException>()),
+      );
+      expect(File('${dirTarget.path}/keep.txt').readAsStringSync(), 'keep');
+      expect(File('${dirTarget.path}.bak').existsSync(), isFalse);
     });
   });
 

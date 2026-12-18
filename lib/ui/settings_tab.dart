@@ -229,12 +229,68 @@ class SettingsTab extends StatelessWidget {
           ),
           const Divider(indent: 16, endIndent: 16),
           SwitchListTile(
-            secondary: Icon(Icons.schedule_outlined, color: theme.colorScheme.onSurfaceVariant),
-            title: Text('保留图片时间与拍摄信息（EXIF）', style: theme.textTheme.titleMedium),
-            subtitle: const Text('保留拍摄时间与文件时间，自动修正方向，不干扰相册排序；包含相机参数与拍摄定位'),
+            secondary: Icon(Icons.privacy_tip_outlined, color: theme.colorScheme.onSurfaceVariant),
+            title: Text('保留 EXIF 信息', style: theme.textTheme.titleMedium),
+            subtitle: const Text('默认关闭；关闭时清除 EXIF 与 ICC。开启后仅保留下方勾选的内容，方向标签重置为 1，缩略图始终移除'),
             value: controller.keepExif,
             onChanged: controller.setKeepExif,
           ),
+          if (controller.keepExif) ...[
+            SwitchListTile(
+              contentPadding: const EdgeInsets.only(left: 32, right: 16),
+              title: const Text('保留拍摄时间'),
+              subtitle: const Text('DateTime、DateTimeOriginal 等时间标签'),
+              value: controller.keepExifTime,
+              onChanged: controller.setKeepExifTime,
+            ),
+            SwitchListTile(
+              contentPadding: const EdgeInsets.only(left: 32, right: 16),
+              title: const Text('保留相机参数'),
+              subtitle: const Text('厂商/机型、曝光、光圈、ISO、焦距与镜头型号'),
+              value: controller.keepExifCamera,
+              onChanged: controller.setKeepExifCamera,
+            ),
+            SwitchListTile(
+              contentPadding: const EdgeInsets.only(left: 32, right: 16),
+              title: const Text('保留 GPS 定位'),
+              subtitle: const Text('包含拍摄地点经纬度，分享前请自行确认'),
+              value: controller.keepExifGps,
+              onChanged: controller.setKeepExifGps,
+            ),
+            SwitchListTile(
+              contentPadding: const EdgeInsets.only(left: 32, right: 16),
+              title: const Text('保留其他扩展信息'),
+              subtitle: const Text('含厂商私有 MakerNote、设备/镜头序列号、用户注释等，隐私风险较高'),
+              value: controller.keepExifOther,
+              onChanged: controller.setKeepExifOther,
+            ),
+            _SettingTile(
+              icon: Icons.event_outlined,
+              title: '按拍摄年份筛选',
+              subtitle: '仅当拍摄年份匹配时保留 EXIF；没有拍摄时间的图片不保留',
+              value: controller.keepExifYear == null
+                  ? '不限年份'
+                  : '${controller.keepExifYear} 年',
+              onTap: () async {
+                final nowYear = DateTime.now().year;
+                final value = await showChoiceDialog<int>(
+                  context,
+                  title: '按拍摄年份筛选 EXIF',
+                  selected: controller.keepExifYear ?? 0,
+                  options: [
+                    const ChoiceOption(0, '不限年份',
+                        description: '所有年份都按上方勾选的项目保留 EXIF'),
+                    for (var y = nowYear; y >= nowYear - 15; y--)
+                      ChoiceOption(y, '$y 年',
+                          description: '仅保留拍摄年份为 $y 年的图片 EXIF，其余图片清除 EXIF'),
+                  ],
+                );
+                if (value != null) {
+                  controller.setKeepExifYear(value == 0 ? null : value);
+                }
+              },
+            ),
+          ],
           const Divider(indent: 16, endIndent: 16),
           _SettingTile(
             icon: Icons.flag_outlined,

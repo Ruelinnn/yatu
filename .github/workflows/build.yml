@@ -1,7 +1,8 @@
 # 触发条件与行为：
-#   - 手动运行（workflow_dispatch）：执行检查、测试与双端打包，仅上传工作流产物，不发布 Release。
+#   - 手动运行（workflow_dispatch）：在 Ubuntu 执行检查/测试，并构建 Windows/Android 产物（未配置签名 Secrets 时 Android 可回退调试签名），仅上传工作流产物，不发布 Release。
 #   - Pull Request 到 main：执行检查、测试与双端打包，仅上传工作流产物，不发布 Release。
-#   - 推送 v* 标签：校验版本号一致性，执行检查、测试与双端打包，并创建/更新对应的 GitHub Release。
+#   - 推送 v* 标签：校验版本号一致性，在 Ubuntu 执行检查/测试，构建 Windows/Android 并创建/更新 Release；
+#     Android 必须配置完整正式签名 Secrets，缺失时任务失败并阻止发布。
 #   - 直接推送到 main 不触发本工作流。
 # 权限遵循最小化原则：默认只读，仅 release 任务需要 contents: write。
 name: Build Windows & Android
@@ -115,7 +116,7 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Restore Android release signing (if secrets configured)
+      - name: Restore Android release signing (required for tag releases)
         id: signing
         shell: bash
         env:
@@ -134,9 +135,12 @@ jobs:
           PROP
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "已启用 Android 正式签名。"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::正式发布（$GITHUB_REF_NAME）必须配置完整的 Android 签名 Secrets：ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD。已阻止发布，不会生成调试签名正式包。"
+            exit 1
           else
             echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "未检测到完整的签名 Secrets，本次构建将回退到调试签名。"
+            echo "未配置完整签名 Secrets：当前为 PR/手动构建，允许回退调试签名，仅用于测试，不会发布 Release。"
           fi
 
       - name: Run Android native unit tests
@@ -184,9 +188,12 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: 压图 ${{ github.ref_name }}
           body: |
-            由 GitHub Actions 自动编译的版本 ${{ github.ref_name }}，已通过静态检查、版本号校验、Flutter 与 Android 原生单元测试。
+            由 GitHub Actions 自动编译的版本 ${{ github.ref_name }}。
+
+            **已执行的自动检查（Ubuntu）**：版本号一致性校验、`flutter analyze`、`flutter test`、Android 原生单元测试（`./gradlew :app:testDebugUnitTest`）。
+            **构建产物**：Windows Release（`flutter build windows --release`）与 Android Release（`flutter build apk --release --target-platform android-arm64`）仅验证构建成功，**未执行 Windows / Android 真机安装与运行测试**。
 
             - **Windows 64 位**：下载 `yatu-windows-<版本>.zip`，解压整个文件夹后运行 `zip_squeezer.exe`（需要同目录的 dll 和 data 文件夹一起）。
-            - **Android**：下载 `yatu-android-<版本>.apk`，传到手机安装。若未配置仓库签名 Secrets，构建产物会自动回退为调试签名。
+            - **Android**：下载 `yatu-android-<版本>.apk`，传到手机安装。正式标签发布必须配置完整签名 Secrets，否则工作流会失败阻止发布，不会生成调试签名的正式包。
           files: |
             out/*
