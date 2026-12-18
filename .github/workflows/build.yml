@@ -1,7 +1,7 @@
 # 触发条件与行为：
 #   - 手动运行（workflow_dispatch）：执行检查、测试与双端打包，仅上传工作流产物，不发布 Release。
 #   - Pull Request 到 main：执行检查、测试与双端打包，仅上传工作流产物，不发布 Release。
-#   - 推送 v* 标签：执行检查、测试与双端打包，并创建/更新对应的 GitHub Release。
+#   - 推送 v* 标签：校验版本号一致性，执行检查、测试与双端打包，并创建/更新对应的 GitHub Release。
 #   - 直接推送到 main 不触发本工作流。
 # 权限遵循最小化原则：默认只读，仅 release 任务需要 contents: write。
 name: Build Windows & Android
@@ -25,6 +25,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify version consistency
+        shell: bash
+        run: |
+          PUB_FULL=$(grep -E '^version:' pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*//; s/\r$//')
+          PUB_VER="${PUB_FULL%%+*}"
+          PUB_BUILD="${PUB_FULL#*+}"
+
+          APP_VER=$(grep -E "kAppVersion\s*=" lib/core/app_info.dart | head -n1 | sed -E "s/.*'([^']+)'.*/\1/")
+          APP_BUILD=$(grep -E "kAppBuildNumber\s*=" lib/core/app_info.dart | head -n1 | sed -E "s/.*'([^']+)'.*/\1/")
+
+          echo "pubspec.yaml: ${PUB_VER}+${PUB_BUILD}"
+          echo "app_info.dart: ${APP_VER}+${APP_BUILD}"
+
+          if [ "$PUB_VER" != "$APP_VER" ] || [ "$PUB_BUILD" != "$APP_BUILD" ]; then
+            echo "::error::pubspec.yaml (${PUB_VER}+${PUB_BUILD}) 与 lib/core/app_info.dart (${APP_VER}+${APP_BUILD}) 版本号不一致！"
+            exit 1
+          fi
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            echo "Git tag: ${TAG_VER}"
+            if [ "$TAG_VER" != "$PUB_VER" ]; then
+              echo "::error::Git tag (${TAG_VER}) 与 pubspec.yaml 版本号 (${PUB_VER}) 不一致！"
+              exit 1
+            fi
+          fi
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -37,7 +64,7 @@ jobs:
       - name: Static analysis
         run: flutter analyze
 
-      - name: Run tests
+      - name: Run Flutter tests
         run: flutter test
 
   windows:
@@ -88,8 +115,40 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build APK (release, 当前使用调试签名)
+      - name: Restore Android release signing (if secrets configured)
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
+            cat > android/key.properties <<PROP
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          PROP
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "已启用 Android 正式签名。"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "未检测到完整的签名 Secrets，本次构建将回退到调试签名。"
+          fi
+
+      - name: Run Android native unit tests
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest
+
+      - name: Build APK (release)
         run: flutter build apk --release --target-platform android-arm64
+
+      - name: Clean up keystore files
+        if: always()
+        run: rm -f android/app/upload-keystore.jks android/key.properties
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -125,9 +184,9 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: 压图 ${{ github.ref_name }}
           body: |
-            由 GitHub Actions 自动编译的版本 ${{ github.ref_name }}，已通过静态检查与全部自动化测试。
+            由 GitHub Actions 自动编译的版本 ${{ github.ref_name }}，已通过静态检查、版本号校验、Flutter 与 Android 原生单元测试。
 
             - **Windows 64 位**：下载 `yatu-windows-<版本>.zip`，解压整个文件夹后运行 `zip_squeezer.exe`（需要同目录的 dll 和 data 文件夹一起）。
-            - **Android**：下载 `yatu-android-<版本>.apk`，传到手机安装（当前使用调试签名，仅适合个人测试）。
+            - **Android**：下载 `yatu-android-<版本>.apk`，传到手机安装。若未配置仓库签名 Secrets，构建产物会自动回退为调试签名。
           files: |
             out/*

@@ -41,4 +41,18 @@
 - 次版本：新增功能或调整默认行为；
 - 主版本：数据结构、输出格式或交互发生不兼容的大改。
 
-发布时同步修改 `pubspec.yaml`、`lib/core/app_info.dart`、`CHANGELOG.md` 与 `README.md`，再推送标签，由 GitHub Actions 完成分析、测试、打包并创建 Release。
+发布时同步修改 `pubspec.yaml`、`lib/core/app_info.dart`、`CHANGELOG.md` 与 `README.md`，再推送标签，由 GitHub Actions 完成版本号校验、静态分析、Flutter 单元测试、Android 原生单元测试、双端打包并创建 Release。
+
+## Android 正式签名
+
+1. 本地生成密钥并妥善备份（丢失后无法覆盖升级）：
+
+```bash
+keytool -genkey -v -keystore android/app/upload-keystore.jks \
+  -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+```
+
+2. 在 GitHub 仓库 `Settings → Secrets and variables → Actions` 添加 4 个 Secret：
+   `ANDROID_KEYSTORE_BASE64`（密钥文件的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。
+3. 本地使用时可复制 `android/key.properties.example` 为 `android/key.properties` 并填写真实值；`key.properties` 与 `*.jks` 已被忽略，切勿提交。
+4. 未配置完整 Secrets 时，脚本自动回退到调试签名；CI 结束时会清理临时密钥文件。

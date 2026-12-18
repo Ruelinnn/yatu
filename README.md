@@ -63,7 +63,7 @@
 ## 安装
 
 - **Windows**：下载 `yatu-windows-<版本>.zip`，完整解压后运行 `zip_squeezer.exe`，保留同目录 DLL 与 `data` 文件夹。
-- **Android**：下载 `yatu-android-<版本>.apk` 安装。当前 Release 使用调试签名，适合个人测试与侧载。
+- **Android**：下载 `yatu-android-<版本>.apk` 安装。仓库配置正式签名 Secrets 后为正式签名包；未配置时自动回退为调试签名，仅适合个人测试与侧载。
 
 ## 技术说明
 
