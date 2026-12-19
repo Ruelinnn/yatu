@@ -501,9 +501,9 @@ class TargetCompressor {
         final reduced = img.quantize(
           im,
           numberOfColors: colors,
-          method: colors <= 16
-              ? img.QuantizeMethod.octree
-              : img.QuantizeMethod.neuralNet,
+          // 实测 octree 比 neuralNet 编码更快、PNG 体积更小，画质指标接近，
+          // 统一使用 octree，避免同一张图因量化结果偏大而被迫继续减色。
+          method: img.QuantizeMethod.octree,
         );
         final bytes = _encodePng(reduced);
         if (bytes.length <= target) return bytes;
