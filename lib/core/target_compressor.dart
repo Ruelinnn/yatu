@@ -79,7 +79,13 @@ class CompressedImage {
 
 /// JPEG 文件头探测结果。
 class _JpegProbe {
-  const _JpegProbe(this.isJpeg, this.sofMarker, this.hasMetadata, this.sampling420);
+  const _JpegProbe(
+    this.isJpeg,
+    this.sofMarker,
+    this.hasMetadata,
+    this.sampling420, {
+    this.lumaQuantAvg = 0,
+  });
 
   final bool isJpeg;
 
@@ -91,6 +97,10 @@ class _JpegProbe {
 
   /// 是否为 4:2:0 色度采样（或灰度图）。
   final bool sampling420;
+
+  /// 亮度量化表 64 个系数的平均值；越大说明压缩表越粗、原图已经被压得很小。
+  /// 读不到量化表时为 0，此时不做“跳过重编码”的判断。
+  final double lumaQuantAvg;
 
   /// 可以在阅读优化里原样复用：标准基线、4:2:0、无多余元数据。
   bool get reusable => isJpeg && sofMarker == 0xC0 && !hasMetadata && sampling420;
@@ -140,6 +150,7 @@ class TargetCompressor {
     final ext = extensionOf(name).replaceFirst('.', '');
     final isJpegInput = kJpegExtensions.contains(extensionOf(name)) ||
         (input.length >= 2 && input[0] == 0xFF && input[1] == 0xD8);
+    final jpegProbe = isJpegInput ? _probeJpeg(input) : null;
 
     // 阅读优化：仅凭文件头即可确认「基线 + 4:2:0 + 无 EXIF/ICC 等元数据 + 尺寸不超标」时
     // 直接原样复用，无需解码，内存占用最低。
@@ -150,6 +161,29 @@ class TargetCompressor {
           probe != null &&
           probe.reusable &&
           math.max(headerDims.$1, headerDims.$2) <= readerCap) {
+        return CompressedImage(
+          bytes: input,
+          format: ext,
+          width: headerDims.$1,
+          height: headerDims.$2,
+          sourceWidth: headerDims.$1,
+          sourceHeight: headerDims.$2,
+          passthrough: true,
+        );
+      }
+    }
+
+    // 已经压得很狠的标准 JPEG（基线、4:2:0、无元数据、亮度量化表很粗）：
+    // 自动模式此前会解码并重新编码两次后再退回原图，纯属浪费时间和内存。
+    // 这里只凭文件头直接原样复用；含元数据、非 4:2:0、需要缩尺寸或强制 PNG 时仍走正常流程。
+    if (auto &&
+        jpegProbe != null &&
+        jpegProbe.reusable &&
+        jpegProbe.lumaQuantAvg >= _alreadyTightJpegLumaQuantAvg &&
+        options.format != OutputFormat.png &&
+        headerDims != null) {
+      final autoCap = options.maxLongEdge ?? autoLongEdgeFor(options.preset);
+      if (math.max(headerDims.$1, headerDims.$2) <= autoCap) {
         return CompressedImage(
           bytes: input,
           format: ext,
@@ -943,6 +977,10 @@ class TargetCompressor {
     return false;
   }
 
+  /// 亮度量化表平均值达到该阈值时，认为 JPEG 已经被压得很狠（接近质量 60 以下），
+  /// 自动模式重编码通常不会更小，直接原样保留。取值偏保守，避免误跳高质量原图。
+  static const double _alreadyTightJpegLumaQuantAvg = 45.0;
+
   /// 只读 JPEG 的文件头标记，判断能否在「阅读优化」里原样复用：
   /// - 标准基线编码（SOF0，Huffman 编码的 8 位顺序式）；
   /// - 4:2:0 色度采样（Y 2×2、Cb/Cr 1×1；单通道灰度图没有色度，也算合格）；
@@ -956,6 +994,8 @@ class TargetCompressor {
     var sof = 0;
     var hasMetadata = false;
     var sampling420 = false;
+    var lumaQuantSum = 0;
+    var lumaQuantCount = 0;
     while (i + 1 < bytes.length) {
       if (bytes[i] != 0xFF) {
         i++;
@@ -983,6 +1023,34 @@ class TargetCompressor {
         hasMetadata = true;
       } else if (marker == 0xFE) {
         hasMetadata = true; // COM 注释
+      } else if (marker == 0xDB) {
+        // 定义量化表（DQT）：只记录表号 0（亮度）的系数平均值。
+        var p = i + 4;
+        final end = i + 2 + len;
+        var sum = 0;
+        var count = 0;
+        while (p + 1 <= end && p < bytes.length) {
+          final pq = bytes[p] >> 4;
+          final tq = bytes[p] & 0x0F;
+          p++;
+          final step = pq == 0 ? 1 : 2;
+          if (p + 64 * step > end || p + 64 * step > bytes.length) break;
+          if (tq == 0) {
+            for (var k = 0; k < 64; k++) {
+              final v = pq == 0
+                  ? bytes[p + k]
+                  : (bytes[p + k * 2] << 8) | bytes[p + k * 2 + 1];
+              sum += v;
+              count++;
+            }
+          }
+          p += 64 * step;
+        }
+        if (count > 0) {
+          // 只保存亮度表结果；如果一段里只有色度表则保持为 0。
+          lumaQuantSum = sum;
+          lumaQuantCount = count;
+        }
       } else if (_isSofMarker(marker)) {
         sof = marker;
         if (marker == 0xC0 && len >= 8 && i + 9 < bytes.length) {
@@ -999,7 +1067,13 @@ class TargetCompressor {
       }
       i += 2 + len;
     }
-    return _JpegProbe(true, sof, hasMetadata, sampling420);
+    return _JpegProbe(
+      true,
+      sof,
+      hasMetadata,
+      sampling420,
+      lumaQuantAvg: lumaQuantCount == 0 ? 0 : lumaQuantSum / lumaQuantCount,
+    );
   }
 
   static bool _isSofMarker(int m) =>
