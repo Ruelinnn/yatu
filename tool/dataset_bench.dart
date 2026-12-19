@@ -169,10 +169,12 @@ Yatu 本地数据集基准工具（只读数据集，不修改原始素材）
                           项目根目录 dataset_config.json（{"datasetPath": "..."}）
   --preset <类型>         comic | photo | general；不传时按路径名推断
   --mode <模式>           auto（默认，按清晰度标准压缩）| target（压到指定大小）
+  --format <格式>         auto（默认）| jpeg | png；target + png 时才会触发调色板减色对比
   --target-kb <KB>        mode=target 时每张图的目标大小（KB），默认 300
   --limit <张数>          最多测试多少张图片，默认 24；0 表示不限
   --max-per-archive <n>   每个压缩包最多均匀抽取多少张，默认 8
   --out <目录>            结果输出目录，默认 benchmark_results/run-<时间>
+  --palette-compare       仅 mode=target：同图分别用 octree / neuralNet 做调色板减色并对比记录
   --list                  只列出将参与测试的条目，不做压缩
   --help                  显示本说明
 
@@ -184,10 +186,11 @@ class _Args {
   final Map<String, String> values = {};
   bool list = false;
   bool help = false;
+  bool paletteCompare = false;
 }
 
 _Args _parseArgs(List<String> raw) {
-  const valueFlags = {'--dataset', '--preset', '--mode', '--target-kb', '--limit', '--max-per-archive', '--out'};
+  const valueFlags = {'--dataset', '--preset', '--mode', '--format', '--target-kb', '--limit', '--max-per-archive', '--out'};
   final out = _Args();
   for (var i = 0; i < raw.length; i++) {
     final a = raw[i];
@@ -195,6 +198,8 @@ _Args _parseArgs(List<String> raw) {
       out.help = true;
     } else if (a == '--list') {
       out.list = true;
+    } else if (a == '--palette-compare') {
+      out.paletteCompare = true;
     } else if (valueFlags.contains(a)) {
       if (i + 1 >= raw.length) {
         throw DatasetConfigException('选项 $a 后面缺少取值');
@@ -222,6 +227,16 @@ int _intArg(Map<String, String> values, String key, int fallback) {
 
 String _kb(int bytes) => (bytes / 1024).toStringAsFixed(1);
 String _pct(double ratio) => '${(ratio * 100).toStringAsFixed(1)}%';
+
+/// 计算压缩结果相对原图的 PSNR/SSIM；原图已按 EXIF 方向旋正，结果图也先旋正。
+({double psnr, double ssim}) _qualityOf(img.Image? before, CompressedImage result) {
+  if (before == null) return (psnr: 99.0, ssim: 1.0);
+  final rawAfter = result.passthrough ? before : img.decodeImage(result.bytes);
+  if (rawAfter == null) return (psnr: 99.0, ssim: 1.0);
+  final after = result.passthrough ? rawAfter : img.bakeOrientation(rawAfter);
+  final m = compareImages(before, after);
+  return (psnr: m.psnr, ssim: m.ssim);
+}
 
 void main(List<String> argv) async {
   try {
@@ -254,6 +269,16 @@ void main(List<String> argv) async {
     if (modeArg != 'auto' && modeArg != 'target') {
       throw DatasetConfigException('--mode 只能是 auto 或 target');
     }
+    if (args.paletteCompare && modeArg != 'target') {
+      throw const DatasetConfigException('--palette-compare 仅支持配合 --mode target 使用');
+    }
+    final formatArg = args.values['--format'] ?? 'auto';
+    final outFormat = switch (formatArg) {
+      'auto' => OutputFormat.auto,
+      'jpeg' => OutputFormat.jpeg,
+      'png' => OutputFormat.png,
+      _ => throw const DatasetConfigException('--format 只能是 auto / jpeg / png'),
+    };
     final targetKb = _intArg(args.values, '--target-kb', 300);
     if (modeArg == 'target' && (targetKb <= 0 || targetKb > 100000)) {
       throw DatasetConfigException('--target-kb 需在 1–100000 之间');
@@ -296,29 +321,20 @@ void main(List<String> argv) async {
       final s = samples[i];
       final preset = _parsePreset(presetArg) ?? s.preset;
       final options = modeArg == 'auto'
-          ? CompressionOptions(targetBytes: 1, autoTarget: true, preset: preset)
-          : CompressionOptions(targetBytes: targetKb * 1024, preset: preset);
+          ? CompressionOptions(targetBytes: 1, autoTarget: true, preset: preset, format: outFormat)
+          : CompressionOptions(targetBytes: targetKb * 1024, preset: preset, format: outFormat);
       final label = '${i + 1}/${samples.length} ${s.source}';
       stdout.write('[$label] ... ');
       final sw = Stopwatch()..start();
       try {
         final result = TargetCompressor.compressToTarget(s.bytes, name: s.name, options: options);
         sw.stop();
-        var psnr = 99.0;
-        var ssim = 1.0;
         final rawBefore = img.decodeImage(s.bytes);
-        if (rawBefore != null) {
-          final before = img.bakeOrientation(rawBefore);
-          final after = result.passthrough ? before : img.decodeImage(result.bytes);
-          if (after != null) {
-            final orientedAfter =
-                result.passthrough ? after : img.bakeOrientation(after);
-            final m = compareImages(before, orientedAfter);
-            psnr = m.psnr;
-            ssim = m.ssim;
-          }
-        }
-        items.add({
+        final before = rawBefore == null ? null : img.bakeOrientation(rawBefore);
+        final mainQuality = _qualityOf(before, result);
+        final psnr = mainQuality.psnr;
+        final ssim = mainQuality.ssim;
+        final item = <String, Object?>{
           'index': i + 1,
           'source': s.source,
           'preset': preset.name,
@@ -333,7 +349,35 @@ void main(List<String> argv) async {
           'elapsedMs': sw.elapsedMilliseconds,
           'psnr': double.parse(psnr.toStringAsFixed(2)),
           'ssim': double.parse(ssim.toStringAsFixed(4)),
-        });
+        };
+        if (args.paletteCompare) {
+          final altSw = Stopwatch()..start();
+          final alt = TargetCompressor.compressToTarget(
+            s.bytes,
+            name: s.name,
+            options: options,
+            paletteQuantizer: img.QuantizeMethod.neuralNet,
+          );
+          altSw.stop();
+          final altQuality = _qualityOf(before, alt);
+          item['paletteCompare'] = {
+            'octree': {
+              'outputBytes': result.bytes.length,
+              'outputFormat': result.format,
+              'psnr': double.parse(psnr.toStringAsFixed(2)),
+              'ssim': double.parse(ssim.toStringAsFixed(4)),
+              'elapsedMs': sw.elapsedMilliseconds,
+            },
+            'neuralNet': {
+              'outputBytes': alt.bytes.length,
+              'outputFormat': alt.format,
+              'psnr': double.parse(altQuality.psnr.toStringAsFixed(2)),
+              'ssim': double.parse(altQuality.ssim.toStringAsFixed(4)),
+              'elapsedMs': altSw.elapsedMilliseconds,
+            },
+          };
+        }
+        items.add(item);
         stdout.writeln('${_kb(s.bytes.length)}KB → ${_kb(result.bytes.length)}KB，'
             'PSNR ${psnr.toStringAsFixed(2)}，SSIM ${ssim.toStringAsFixed(4)}，${sw.elapsedMilliseconds}ms');
       } catch (e) {
@@ -372,10 +416,12 @@ void main(List<String> argv) async {
       'platform': Platform.operatingSystem,
       'parameters': {
         'mode': modeArg,
+        'format': formatArg,
         'targetKb': modeArg == 'target' ? targetKb : null,
         'preset': presetArg ?? 'byPath',
         'selected': samples.length,
         'maxPerArchive': maxPerArchive,
+        'paletteCompare': args.paletteCompare,
       },
       'summary': {
         'succeeded': ok.length,
@@ -402,7 +448,7 @@ void main(List<String> argv) async {
       ..writeln()
       ..writeln('- 时间（UTC）：${report['generatedAt']}')
       ..writeln('- 平台：${report['platform']}')
-      ..writeln('- 参数：模式 $modeArg${modeArg == 'target' ? '，目标 $targetKb KB' : ''}，预设 ${presetArg ?? '按路径推断'}')
+      ..writeln('- 参数：模式 $modeArg${modeArg == 'target' ? '，目标 $targetKb KB' : ''}，格式 $formatArg，预设 ${presetArg ?? '按路径推断'}')
       ..writeln('- 成功 ${ok.length} 张，失败 ${items.length - ok.length} 张；'
           '总体积 ${_kb(inTotal)}KB → ${_kb(outTotal)}KB（节省 ${_pct(inTotal == 0 ? 0 : 1 - outTotal / inTotal)}）')
       ..writeln('- 平均耗时 ${avgMs.toStringAsFixed(1)}ms，平均 PSNR ${avgPsnr.toStringAsFixed(2)}dB，平均 SSIM ${avgSsim.toStringAsFixed(4)}')
@@ -417,6 +463,22 @@ void main(List<String> argv) async {
       md.writeln('| ${e['index']} | ${e['source']} | ${e['preset']} | ${_kb(e['inputBytes'] as int)} | '
           '${_kb(e['outputBytes'] as int)} | ${_pct(e['ratio'] as double)} | ${e['width']}×${e['height']} | '
           '${e['outputFormat']}${e['passthrough'] == true ? '（直通）' : ''} | ${e['psnr']} | ${e['ssim']} | ${e['elapsedMs']} |');
+    }
+    final compared = ok.where((e) => e['paletteCompare'] != null).toList();
+    if (compared.isNotEmpty) {
+      md
+        ..writeln()
+        ..writeln('## Octree vs neuralNet 调色板对比')
+        ..writeln()
+        ..writeln('| # | 来源 | octree KB | octree PSNR | octree SSIM | neuralNet KB | neuralNet PSNR | neuralNet SSIM |')
+        ..writeln('|---:|---|---:|---:|---:|---:|---:|---:|');
+      for (final e in compared) {
+        final c = e['paletteCompare'] as Map;
+        final o = c['octree'] as Map;
+        final n = c['neuralNet'] as Map;
+        md.writeln('| ${e['index']} | ${e['source']} | ${_kb(o['outputBytes'] as int)} | ${o['psnr']} | '
+            '${o['ssim']} | ${_kb(n['outputBytes'] as int)} | ${n['psnr']} | ${n['ssim']} |');
+      }
     }
     if (skipped.isNotEmpty) {
       md

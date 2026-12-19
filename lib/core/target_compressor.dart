@@ -131,11 +131,14 @@ class TargetCompressor {
   /// 把 [input] 压缩到不超过 [targetBytes]（未指定时用 options.targetBytes）。
   ///
   /// [CompressionOptions.autoTarget] 为 true 时忽略目标字节数，按自动标准压缩。
+  /// [paletteQuantizer] 仅在指定大小模式下 PNG 需要调色板减色时生效，默认 octree；
+  /// 基准工具用它来对比 octree 与 neuralNet 的体积/画质。
   static CompressedImage compressToTarget(
     Uint8List input, {
     required String name,
     required CompressionOptions options,
     int? targetBytesOverride,
+    img.QuantizeMethod paletteQuantizer = img.QuantizeMethod.octree,
   }) {
     final auto = options.autoTarget;
     final target = targetBytesOverride ?? options.targetBytes;
@@ -355,7 +358,8 @@ class TargetCompressor {
         // 漫画以线稿和网点为主，减色可显著减小体积。透明图不做减色，避免破坏透明通道；
         // 照片预设不做减色，避免破坏色彩过渡。
         if (!transparent && preset != ContentPreset.photo) {
-          final palette = _encodePalettePngWithinTarget(resized, target);
+          final palette =
+              _encodePalettePngWithinTarget(resized, target, paletteQuantizer);
           if (palette != null) {
             return CompressedImage(
               bytes: palette,
@@ -530,15 +534,19 @@ class TargetCompressor {
   }
 
   /// 调色板减色：从 256 色逐档往下试，找出能装进目标的最大色数；都不行返回 null。
-  static Uint8List? _encodePalettePngWithinTarget(img.Image im, int target) {
+  static Uint8List? _encodePalettePngWithinTarget(
+    img.Image im,
+    int target,
+    img.QuantizeMethod method,
+  ) {
     for (final colors in const [256, 128, 64, 32, 16]) {
       try {
         final reduced = img.quantize(
           im,
           numberOfColors: colors,
-          // 实测 octree 比 neuralNet 编码更快、PNG 体积更小，画质指标接近，
-          // 统一使用 octree，避免同一张图因量化结果偏大而被迫继续减色。
-          method: img.QuantizeMethod.octree,
+          // 默认 octree：实测比 neuralNet 编码更快、PNG 体积更小，画质指标接近，
+          // 避免同一张图因量化结果偏大而被迫继续减色。基准工具可切换 neuralNet 对比。
+          method: method,
         );
         final bytes = _encodePng(reduced);
         if (bytes.length <= target) return bytes;

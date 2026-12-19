@@ -52,13 +52,16 @@ dart run tool/dataset_bench.dart --dataset <目录> --mode target --target-kb 30
 
 # 固定预设
 dart run tool/dataset_bench.dart --dataset <目录> --preset comic --max-per-archive 8
+
+# 强制 PNG 并对比 octree / neuralNet 两种调色板减色（仅 target 模式生效）
+dart run tool/dataset_bench.dart --dataset <目录> --mode target --target-kb 200 --format png --palette-compare --preset comic
 ```
 
 ### 行为约定
 
 - **只读**：工具只读取数据集文件，从不写入、改名或删除数据集中的任何内容。
 - **输出独立**：结果写到项目根目录 `benchmark_results/run-<UTC时间>/`（或 `--out` 指定），该目录已被 `.gitignore` 忽略；输出目录不能放在数据集目录内。
-- **结果内容**：`results.json` 记录每张图的相对来源、预设、输入/输出字节数、压缩率、输出格式、尺寸、质量、是否直通、耗时、PSNR、SSIM；`summary.md` 是同样内容的表格。**不写入图片内容、缩略图或本机绝对路径**。
+- **结果内容**：`results.json` 记录每张图的相对来源、预设、输入/输出字节数、压缩率、输出格式、尺寸、质量、是否直通、耗时、PSNR、SSIM；`summary.md` 是同样内容的表格。加 `--palette-compare` 时每项还会附 `paletteCompare`（octree 与 neuralNet 各自的体积、PSNR、SSIM、耗时），并在 `summary.md` 末尾生成对比表。**不写入图片内容、缩略图或本机绝对路径**。
 - **压缩包抽样**：每个压缩包均匀抽取最多 `--max-per-archive` 张（默认 8），避免只测到开头几页；`--limit 0` 表示不限张数。
 - **可重复对比**：同一数据集、同一参数多次运行可以横向比较；`generatedAt`、平台、参数都会写进结果。
 
