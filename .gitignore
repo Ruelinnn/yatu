@@ -55,3 +55,21 @@ key.properties
 *.p12
 .env
 local.properties
+
+# 私人测试数据集：原始漫画、图片和压缩包只放在项目外，绝不入库
+/Yatu-Private-Dataset/
+/private_dataset/
+/private-data/
+/local_dataset/
+/test_dataset/*
+!/test_dataset/README.md
+
+# 本地配置：不记录任何私人目录或用户名
+dataset_config.json
+local_config.json
+*.local.json
+
+# 测试与基准输出
+/test_results/
+/benchmark_results/
+/compression_output/

@@ -26,6 +26,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Private data guard
+        shell: bash
+        run: bash scripts/check_private_data.sh
+
       - name: Verify version consistency
         shell: bash
         run: |

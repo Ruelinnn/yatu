@@ -134,8 +134,11 @@ lib/
 android/      Android 原生工程（MediaStore 保存与单元测试）
 windows/      Windows 桌面工程
 test/         核心、压缩包、兼容性、健壮性与界面测试
-docs/        架构、压缩流程与发布说明
-scripts/     Windows 本地打包脚本
+tool/         截图生成脚本、本地数据集基准工具 dataset_bench.dart
+test_dataset/ 仅占位说明；私人测试素材放在仓库之外，不入库
+docs/        架构、压缩流程、数据集说明与发布说明
+scripts/     Windows 本地打包脚本、私人数据提交前检查脚本
+.githooks/   可选的提交前钩子（git config core.hooksPath .githooks）
 .github/      工作流、Issue / PR 模板、贡献与安全说明
 ```
 
@@ -150,6 +153,22 @@ scripts/     Windows 本地打包脚本
 - 主版本：数据结构、输出格式或交互发生不兼容的大改（如 `2.0.0`）。
 
 每次发布同步更新 `pubspec.yaml`、`lib/core/app_info.dart`、`CHANGELOG.md`，并推送对应标签触发构建与 Release。
+
+## 开发与测试
+
+```bash
+flutter analyze
+flutter test
+
+# 本地私人数据集基准（数据集放在仓库之外，只读，不进入 Git）
+dart run tool/dataset_bench.dart --dataset <数据集目录> --limit 24
+```
+
+- 测试素材属于个人本地资料，**不放进仓库、不上传、不随 Release 发布**；仓库里只有占位说明 `test_dataset/README.md`。
+- 数据集路径来自 `--dataset`、环境变量 `YATU_DATASET_PATH` 或本地 `dataset_config.json`（已忽略）；不配置时工具正常提示退出。
+- 基准结果写到 `benchmark_results/`（已忽略），含每张图的体积、压缩率、耗时、PSNR、SSIM，不含图片内容与本机路径；纯 Dart 工具暂不解析 7z/cb7。
+- 提交前运行 `bash scripts/check_private_data.sh`（或 `git config core.hooksPath .githooks` 启用提交前钩子），CI 的测试任务也会自动执行，拦截私人素材、密钥与大文件。
+- 详细目录结构、清单字段与隐私规则见 [docs/DATASET.md](docs/DATASET.md)。
 
 ## 隐私
 

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# 启用方式：git config core.hooksPath .githooks
+# 提交前拦截私人测试素材、密钥与大文件。
+exec bash "$(git rev-parse --show-toplevel)/scripts/check_private_data.sh"

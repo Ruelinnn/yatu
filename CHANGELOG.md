@@ -1,5 +1,20 @@
 # 更新日志
 
+## 未发布（研究分支 research/1.2.3-algo）
+
+### 新增
+- 本地私人数据集基准工具 `tool/dataset_bench.dart`：路径来自 `--dataset` / `YATU_DATASET_PATH` / 被忽略的 `dataset_config.json`；只读扫描图片与 zip/cbz（7z 明确列出跳过），按路径推断漫画/照片预设，记录体积、压缩率、耗时、PSNR、SSIM，输出到独立的 `benchmark_results/`；未配置数据集时打印提示正常退出，输出目录不允许落在数据集内。
+- 共享画质指标模块 `lib/core/image_metrics.dart`（PSNR / SSIM / 尺寸不一致时先缩放再比较），`quality_test.dart` 改为复用它。
+- 私人数据保护：`.gitignore` 增补私人目录、本地配置与测试输出；新增 `test_dataset/README.md` 占位；新增 `scripts/check_private_data.sh` 与 `.githooks/pre-commit`，并在 CI 测试任务中执行，拦截私人素材、密钥、大文件与源码里的本机绝对路径。
+- 文档 `docs/DATASET.md`：目录结构、配置方式、基准用法、清单字段、公开规则。
+
+### 修复
+- 截图生成脚本不再写死本机 Flutter 字体目录，改为从 `FLUTTER_ROOT` 推导（可用 `YATU_SCREENSHOT_FONT_DIR` 覆盖），找不到时跳过加载。
+
+### 优化
+- 复用首次 JPEG 文件头探测结果，阅读优化路径不再重复扫描。
+- 自动模式强制 PNG 时，编码结果比原图大也不再回退成原 JPEG 字节，避免格式与扩展名不一致。
+
 ## 1.2.2（构建 14）
 
 ### 修复

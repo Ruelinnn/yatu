@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:zip_squeezer/core/image_metrics.dart';
 import 'package:zip_squeezer/core/models.dart';
 import 'package:zip_squeezer/core/target_compressor.dart';
 
@@ -212,74 +213,7 @@ img.Image _transparent() {
   return im;
 }
 
-double _psnr(img.Image a, img.Image b, {int alphaThreshold = 0}) {
-  var mse = 0.0;
-  var n = 0;
-  for (var y = 0; y < a.height; y++) {
-    for (var x = 0; x < a.width; x++) {
-      final pa = a.getPixel(x, y);
-      final pb = b.getPixel(x, y);
-      if (a.numChannels == 4 && pa.a < alphaThreshold) continue;
-      final dr = pa.r - pb.r;
-      final dg = pa.g - pb.g;
-      final db = pa.b - pb.b;
-      mse += dr * dr + dg * dg + db * db;
-      n += 3;
-    }
-  }
-  if (n == 0) return 99.0;
-  mse /= n;
-  if (mse <= 1e-12) return 99.0;
-  return 10 * math.log(255 * 255 / mse) / math.ln10;
-}
 
-double _ssim(img.Image a, img.Image b) {
-  const c1 = 6.5025, c2 = 58.5225;
-  final w = a.width, h = a.height;
-  double luma(img.Image im, int x, int y) {
-    final p = im.getPixel(x, y);
-    if (im.numChannels == 4) {
-      // 透明区域统一按白底合成，保证两侧比较口径一致
-      final af = p.a / 255.0;
-      final r = p.r * af + 255 * (1 - af);
-      final g = p.g * af + 255 * (1 - af);
-      final bl = p.b * af + 255 * (1 - af);
-      return 0.299 * r + 0.587 * g + 0.114 * bl;
-    }
-    return 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
-  }
-
-  var total = 0.0;
-  var blocks = 0;
-  const block = 8;
-  for (var by = 0; by < h; by += block) {
-    for (var bx = 0; bx < w; bx += block) {
-      final x1 = math.min(bx + block, w);
-      final y1 = math.min(by + block, h);
-      var sa = 0.0, sb = 0.0, s2a = 0.0, s2b = 0.0, sab = 0.0;
-      final n = (x1 - bx) * (y1 - by);
-      for (var y = by; y < y1; y++) {
-        for (var x = bx; x < x1; x++) {
-          final va = luma(a, x, y);
-          final vb = luma(b, x, y);
-          sa += va;
-          sb += vb;
-          s2a += va * va;
-          s2b += vb * vb;
-          sab += va * vb;
-        }
-      }
-      final ma = sa / n, mb = sb / n;
-      final va = s2a / n - ma * ma;
-      final vb = s2b / n - mb * mb;
-      final cov = sab / n - ma * mb;
-      total += ((2 * ma * mb + c1) * (2 * cov + c2)) /
-          ((ma * ma + mb * mb + c1) * (va + vb + c2));
-      blocks++;
-    }
-  }
-  return total / blocks;
-}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -340,8 +274,8 @@ void main() {
       final double ssim;
       if (!isJpeg) {
         // 透明图：忽略完全透明像素的颜色，单独检查透明通道没有丢失
-        psnr = _psnr(im, decoded, alphaThreshold: 8);
-        ssim = _ssim(im, decoded);
+        psnr = imagePsnr(im, decoded, alphaThreshold: 8);
+        ssim = imageSsim(im, decoded);
         var transparent = 0;
         var kept = 0;
         for (var y = 0; y < im.height; y += 7) {
@@ -355,8 +289,8 @@ void main() {
         expect(transparent, greaterThan(0));
         expect(kept / transparent, greaterThan(0.98), reason: '透明区域应保持透明');
       } else {
-        psnr = _psnr(im, decoded);
-        ssim = _ssim(im, decoded);
+        psnr = imagePsnr(im, decoded);
+        ssim = imageSsim(im, decoded);
       }
 
       final ratio = (1 - out.bytes.length / original.length) * 100;

@@ -79,11 +79,19 @@ class FixtureController extends AppController {
       totalOriginalBytes <= 0 ? 0 : totalSavedBytes / totalOriginalBytes;
 }
 
+/// 字体路径从 Flutter SDK 根目录推导，不写死本机绝对路径。
+/// 环境变量 `YATU_SCREENSHOT_FONT_DIR` 可覆盖 Roboto/MaterialIcons 所在目录。
 Future<void> loadFallbackFonts() async {
-  const materialDir = '/home/user/toolchain/flutter/bin/cache/artifacts/material_fonts';
+  final env = Platform.environment;
+  final materialDir = env['YATU_SCREENSHOT_FONT_DIR'] ??
+      (env['FLUTTER_ROOT'] != null
+          ? '${env['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts'
+          : null);
   Future<void> load(String family, List<String> paths) async {
+    final existing = paths.where((p) => File(p).existsSync()).toList();
+    if (existing.isEmpty) return;
     final loader = FontLoader(family);
-    for (final path in paths) {
+    for (final path in existing) {
       loader.addFont(Future.value(ByteData.view(File(path).readAsBytesSync().buffer)));
     }
     await loader.load();
@@ -91,6 +99,7 @@ Future<void> loadFallbackFonts() async {
 
   final cjk = '/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf';
   final symbols = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
+  if (materialDir == null) return;
   await load('Roboto', [
     '$materialDir/Roboto-Regular.ttf',
     cjk,

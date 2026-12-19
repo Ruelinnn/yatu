@@ -156,10 +156,9 @@ class TargetCompressor {
     // 直接原样复用，无需解码，内存占用最低。
     if (options.readerOptimize) {
       final readerCap = options.maxLongEdge ?? kReaderLongEdge;
-      final probe = isJpegInput ? _probeJpeg(input) : null;
       if (headerDims != null &&
-          probe != null &&
-          probe.reusable &&
+          jpegProbe != null &&
+          jpegProbe.reusable &&
           math.max(headerDims.$1, headerDims.$2) <= readerCap) {
         return CompressedImage(
           bytes: input,
@@ -576,7 +575,9 @@ class TargetCompressor {
     if (wantPng) {
       final bytes = _encodePng(resized);
       // 缩放/转码后反而更大时（极少见）原样保留；原图含元数据且用户未全部允许保留时除外。
+      // 强制 PNG 时不能回退成原图：否则 JPEG 字节会被按 .png 文件名保留下来。
       if (!needsResize &&
+          options.format != OutputFormat.png &&
           bytes.length >= input.length &&
           _passthroughKeepsPrivacy(input, options)) {
         return CompressedImage(
