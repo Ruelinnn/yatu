@@ -283,9 +283,10 @@ void main(List<String> argv) async {
     final stamp = DateTime.now().toUtc().toIso8601String().replaceAll(RegExp(r'[:.]'), '-');
     final outPath = args.values['--out'] ?? 'benchmark_results/run-$stamp';
     final outDir = Directory(outPath).absolute;
-    final outCanonical = outDir.uri.normalizePath().path;
-    final dataCanonical = root.uri.normalizePath().path;
-    if (outCanonical == dataCanonical || outCanonical.startsWith(dataCanonical)) {
+    String withTrailingSlash(String p) => p.endsWith('/') ? p : '$p/';
+    final outCanonical = withTrailingSlash(outDir.uri.normalizePath().path);
+    final dataCanonical = withTrailingSlash(root.uri.normalizePath().path);
+    if (outCanonical.startsWith(dataCanonical)) {
       throw const DatasetConfigException('输出目录不能放在数据集目录内，请换一个位置');
     }
     outDir.createSync(recursive: true);
@@ -305,11 +306,14 @@ void main(List<String> argv) async {
         sw.stop();
         var psnr = 99.0;
         var ssim = 1.0;
-        final before = img.decodeImage(s.bytes);
-        if (before != null) {
+        final rawBefore = img.decodeImage(s.bytes);
+        if (rawBefore != null) {
+          final before = img.bakeOrientation(rawBefore);
           final after = result.passthrough ? before : img.decodeImage(result.bytes);
           if (after != null) {
-            final m = compareImages(before, after);
+            final orientedAfter =
+                result.passthrough ? after : img.bakeOrientation(after);
+            final m = compareImages(before, orientedAfter);
             psnr = m.psnr;
             ssim = m.ssim;
           }

@@ -8,19 +8,34 @@ import 'dart:math' as math;
 
 import 'package:image/image.dart' as img;
 
+(double, double, double) _rgbOnWhite(img.Image im, int x, int y) {
+  final p = im.getPixel(x, y);
+  if (im.numChannels == 4) {
+    final af = p.a / 255.0;
+    final inv = 1.0 - af;
+    return (
+      p.r * af + 255.0 * inv,
+      p.g * af + 255.0 * inv,
+      p.b * af + 255.0 * inv,
+    );
+  }
+  return (p.r.toDouble(), p.g.toDouble(), p.b.toDouble());
+}
+
 /// 逐像素 RGB 均方误差换算的 PSNR（dB）。完全一致返回 99。
-/// [alphaThreshold] > 0 时跳过 alpha 低于阈值的透明像素。
+/// [alphaThreshold] > 0 时跳过 alpha 低于阈值的透明像素；其余带透明通道的像素
+/// 统一按白底合成后再比较，与 [imageSsim] 口径保持一致。
 double imagePsnr(img.Image a, img.Image b, {int alphaThreshold = 0}) {
   var mse = 0.0;
   var n = 0;
   for (var y = 0; y < a.height; y++) {
     for (var x = 0; x < a.width; x++) {
-      final pa = a.getPixel(x, y);
-      final pb = b.getPixel(x, y);
-      if (a.numChannels == 4 && pa.a < alphaThreshold) continue;
-      final dr = pa.r - pb.r;
-      final dg = pa.g - pb.g;
-      final db = pa.b - pb.b;
+      if (a.numChannels == 4 && a.getPixel(x, y).a < alphaThreshold) continue;
+      final (ra, ga, ba) = _rgbOnWhite(a, x, y);
+      final (rb, gb, bb) = _rgbOnWhite(b, x, y);
+      final dr = ra - rb;
+      final dg = ga - gb;
+      final db = ba - bb;
       mse += dr * dr + dg * dg + db * db;
       n += 3;
     }
@@ -31,20 +46,15 @@ double imagePsnr(img.Image a, img.Image b, {int alphaThreshold = 0}) {
   return 10 * math.log(255 * 255 / mse) / math.ln10;
 }
 
-/// 8×8 分块的结构相似度（亮度通道，透明像素按白底合成）。两张图尺寸必须一致。
+/// 不重叠 8×8 分块的结构相似度（亮度通道，透明像素按白底合成）。
+/// 适用于同口径下的内部 A/B 对比，绝对值不可直接对标高斯滑窗 SSIM 实现。
+/// 两张图尺寸必须一致。
 double imageSsim(img.Image a, img.Image b) {
   const c1 = 6.5025, c2 = 58.5225;
   final w = a.width, h = a.height;
   double luma(img.Image im, int x, int y) {
-    final p = im.getPixel(x, y);
-    if (im.numChannels == 4) {
-      final af = p.a / 255.0;
-      final r = p.r * af + 255 * (1 - af);
-      final g = p.g * af + 255 * (1 - af);
-      final bl = p.b * af + 255 * (1 - af);
-      return 0.299 * r + 0.587 * g + 0.114 * bl;
-    }
-    return 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
+    final (r, g, bl) = _rgbOnWhite(im, x, y);
+    return 0.299 * r + 0.587 * g + 0.114 * bl;
   }
 
   var total = 0.0;
@@ -68,8 +78,8 @@ double imageSsim(img.Image a, img.Image b) {
         }
       }
       final ma = sa / n, mb = sb / n;
-      final va = s2a / n - ma * ma;
-      final vb = s2b / n - mb * mb;
+      final va = math.max(0.0, s2a / n - ma * ma);
+      final vb = math.max(0.0, s2b / n - mb * mb);
       final cov = sab / n - ma * mb;
       total += ((2 * ma * mb + c1) * (2 * cov + c2)) /
           ((ma * ma + mb * mb + c1) * (va + vb + c2));

@@ -147,13 +147,14 @@ class TargetCompressor {
     // 先只读文件头获取尺寸，超限时在解码前抛出异常，避免进入解码阶段。
     final headerDims = readImageDimensions(input);
     _checkPixelBudget(headerDims);
-    final ext = extensionOf(name).replaceFirst('.', '');
     final isJpegInput = kJpegExtensions.contains(extensionOf(name)) ||
         (input.length >= 2 && input[0] == 0xFF && input[1] == 0xD8);
     final jpegProbe = isJpegInput ? _probeJpeg(input) : null;
 
     // 阅读优化：仅凭文件头即可确认「基线 + 4:2:0 + 无 EXIF/ICC 等元数据 + 尺寸不超标」时
     // 直接原样复用，无需解码，内存占用最低。
+    final jpegPassthroughFormat = _passthroughFormat(name, input);
+
     if (options.readerOptimize) {
       final readerCap = options.maxLongEdge ?? kReaderLongEdge;
       if (headerDims != null &&
@@ -162,7 +163,7 @@ class TargetCompressor {
           math.max(headerDims.$1, headerDims.$2) <= readerCap) {
         return CompressedImage(
           bytes: input,
-          format: ext,
+          format: jpegPassthroughFormat,
           width: headerDims.$1,
           height: headerDims.$2,
           sourceWidth: headerDims.$1,
@@ -185,7 +186,7 @@ class TargetCompressor {
       if (math.max(headerDims.$1, headerDims.$2) <= autoCap) {
         return CompressedImage(
           bytes: input,
-          format: ext,
+          format: jpegPassthroughFormat,
           width: headerDims.$1,
           height: headerDims.$2,
           sourceWidth: headerDims.$1,
@@ -282,10 +283,10 @@ class TargetCompressor {
         !needsResize &&
         options.format == OutputFormat.auto &&
         input.length <= target &&
-        _passthroughKeepsPrivacy(input, options)) {
+        _passthroughKeepsPrivacy(input, options, jpegProbe: jpegProbe)) {
       return CompressedImage(
         bytes: input,
-        format: ext,
+        format: jpegPassthroughFormat,
         width: srcW,
         height: srcH,
         sourceWidth: srcW,
@@ -320,6 +321,7 @@ class TargetCompressor {
         srcW: srcW,
         srcH: srcH,
         longEdge: longEdge,
+        jpegProbe: jpegProbe,
       );
     }
 
@@ -399,9 +401,9 @@ class TargetCompressor {
   /// 按文件头尺寸估算解码后的像素缓冲，超过 [kMaxSafePixels] 直接抛错跳过。
   static void _checkPixelBudget((int, int)? dims) {
     if (dims != null) {
-      final pixels = dims.$1 * dims.$2;
-      if (pixels > kMaxSafePixels) {
-        _throwTooLarge(dims.$1, dims.$2);
+      final (w, h) = dims;
+      if (w <= 0 || h <= 0 || w > kMaxSafePixels ~/ h) {
+        _throwTooLarge(w, h);
       }
       return;
     }
@@ -410,7 +412,7 @@ class TargetCompressor {
   }
 
   static void _throwTooLarge(int w, int h) {
-    final mp = ((w * h) / (1024 * 1024)).toStringAsFixed(1);
+    final mp = ((w / (1024 * 1024)) * (h / (1024 * 1024))).toStringAsFixed(1);
     throw FormatException(
       '图片尺寸过大（$w×$h，约 $mp 百万像素），为免内存不足已跳过，原图保留',
     );
@@ -560,6 +562,7 @@ class TargetCompressor {
     required int srcW,
     required int srcH,
     required int longEdge,
+    _JpegProbe? jpegProbe,
   }) {
     final needsResize = cap != null && longEdge > cap;
     var w = srcW;
@@ -579,10 +582,10 @@ class TargetCompressor {
       if (!needsResize &&
           options.format != OutputFormat.png &&
           bytes.length >= input.length &&
-          _passthroughKeepsPrivacy(input, options)) {
+          _passthroughKeepsPrivacy(input, options, jpegProbe: jpegProbe)) {
         return CompressedImage(
           bytes: input,
-          format: extensionOf(name).replaceFirst('.', ''),
+          format: _passthroughFormat(name, input),
           width: srcW,
           height: srcH,
           sourceWidth: srcW,
@@ -606,10 +609,10 @@ class TargetCompressor {
     // 尺寸未超限时保留原图，避免输出比输入更大。
     if (!needsResize &&
         bytes.length >= input.length &&
-        _passthroughKeepsPrivacy(input, options)) {
+        _passthroughKeepsPrivacy(input, options, jpegProbe: jpegProbe)) {
       return CompressedImage(
         bytes: input,
-        format: extensionOf(name).replaceFirst('.', ''),
+        format: _passthroughFormat(name, input),
         width: srcW,
         height: srcH,
         sourceWidth: srcW,
@@ -901,6 +904,16 @@ class TargetCompressor {
     im.iccProfile = null;
   }
 
+  /// 原样复用输入字节时确定输出格式：若字节实际是 JPEG 但文件名扩展名不是
+  /// JPEG（例如被误命名为 .png），统一标成 jpeg，避免 JPEG 字节顶着 .png 标签。
+  static String _passthroughFormat(String name, Uint8List input) {
+    final ext = extensionOf(name).replaceFirst('.', '');
+    final looksJpeg =
+        input.length >= 2 && input[0] == 0xFF && input[1] == 0xD8;
+    if (looksJpeg && !kJpegExtensions.contains('.$ext')) return 'jpeg';
+    return ext;
+  }
+
   /// 原样保留（passthrough）是否会绕过用户关闭/限定的 EXIF 清理。
   ///
   /// - 原文件不含元数据：可以安全原样保留；
@@ -908,9 +921,10 @@ class TargetCompressor {
   ///   否则必须重新编码，避免默认关闭或只保留拍摄时间时把 GPS、序列号等一起带出去。
   static bool _passthroughKeepsPrivacy(
     Uint8List input,
-    CompressionOptions options,
-  ) {
-    if (!_hasMetadata(input)) return true;
+    CompressionOptions options, {
+    _JpegProbe? jpegProbe,
+  }) {
+    if (!_hasMetadata(input, jpegProbe: jpegProbe)) return true;
     return options.keepExif &&
         options.keepExifTime &&
         options.keepExifCamera &&
@@ -921,10 +935,10 @@ class TargetCompressor {
 
   /// 判断文件是否可能带有 EXIF / ICC / 文本注释等元数据。
   /// 无法廉价确认的 TIFF 一律按“可能含元数据”处理，宁可多编码一次也不泄漏隐私。
-  static bool _hasMetadata(Uint8List b) {
+  static bool _hasMetadata(Uint8List b, {_JpegProbe? jpegProbe}) {
     // JPEG
     if (b.length >= 2 && b[0] == 0xFF && b[1] == 0xD8) {
-      return _probeJpeg(b).hasMetadata;
+      return (jpegProbe ?? _probeJpeg(b)).hasMetadata;
     }
     // PNG：扫描块类型，eXIf / iCCP / tEXt / zTXt / iTXt 都视为元数据。
     if (b.length >= 8 &&
@@ -995,8 +1009,8 @@ class TargetCompressor {
     var sof = 0;
     var hasMetadata = false;
     var sampling420 = false;
-    var lumaQuantSum = 0;
-    var lumaQuantCount = 0;
+    final quantAvgs = <int, double>{};
+    var lumaTq = 0;
     while (i + 1 < bytes.length) {
       if (bytes[i] != 0xFF) {
         i++;
@@ -1025,32 +1039,24 @@ class TargetCompressor {
       } else if (marker == 0xFE) {
         hasMetadata = true; // COM 注释
       } else if (marker == 0xDB) {
-        // 定义量化表（DQT）：只记录表号 0（亮度）的系数平均值。
+        // 定义量化表（DQT）：按表号记录系数平均值，避免假设表 0 一定是亮度表。
         var p = i + 4;
         final end = i + 2 + len;
-        var sum = 0;
-        var count = 0;
         while (p + 1 <= end && p < bytes.length) {
           final pq = bytes[p] >> 4;
           final tq = bytes[p] & 0x0F;
           p++;
           final step = pq == 0 ? 1 : 2;
           if (p + 64 * step > end || p + 64 * step > bytes.length) break;
-          if (tq == 0) {
-            for (var k = 0; k < 64; k++) {
-              final v = pq == 0
-                  ? bytes[p + k]
-                  : (bytes[p + k * 2] << 8) | bytes[p + k * 2 + 1];
-              sum += v;
-              count++;
-            }
+          var sum = 0;
+          for (var k = 0; k < 64; k++) {
+            final v = pq == 0
+                ? bytes[p + k]
+                : (bytes[p + k * 2] << 8) | bytes[p + k * 2 + 1];
+            sum += v;
           }
+          quantAvgs[tq] = sum / 64.0;
           p += 64 * step;
-        }
-        if (count > 0) {
-          // 只保存亮度表结果；如果一段里只有色度表则保持为 0。
-          lumaQuantSum = sum;
-          lumaQuantCount = count;
         }
       } else if (_isSofMarker(marker)) {
         sof = marker;
@@ -1058,8 +1064,12 @@ class TargetCompressor {
           final comps = bytes[i + 9];
           if (comps == 1) {
             sampling420 = true; // 灰度图没有色度采样
-          } else if (comps == 3 && len >= 17 && i + 17 < bytes.length) {
+            if (len >= 11 && i + 12 < bytes.length) {
+              lumaTq = bytes[i + 12];
+            }
+          } else if (comps == 3 && len >= 17 && i + 18 < bytes.length) {
             final y = bytes[i + 11];
+            lumaTq = bytes[i + 12];
             final cb = bytes[i + 14];
             final cr = bytes[i + 17];
             sampling420 = y == 0x22 && cb == 0x11 && cr == 0x11;
@@ -1073,7 +1083,7 @@ class TargetCompressor {
       sof,
       hasMetadata,
       sampling420,
-      lumaQuantAvg: lumaQuantCount == 0 ? 0 : lumaQuantSum / lumaQuantCount,
+      lumaQuantAvg: quantAvgs[lumaTq] ?? quantAvgs[0] ?? 0,
     );
   }
 
