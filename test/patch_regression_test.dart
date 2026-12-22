@@ -97,4 +97,56 @@ void main() {
     expect(targetOut.passthrough, isTrue);
     expect(targetOut.format, 'jpeg');
   });
+
+  test('指定大小模式：输入已经是目标格式且未超目标时原样直通，不做无意义重编码', () {
+    final png = img.encodePng(_opaque(30, 90, 160));
+    final pngOut = TargetCompressor.compressToTarget(
+      png,
+      name: 'already.png',
+      options: CompressionOptions(
+        targetBytes: png.length + 1024,
+        format: OutputFormat.png,
+      ),
+    );
+    expect(pngOut.passthrough, isTrue);
+    expect(identical(pngOut.bytes, png), isTrue);
+    expect(pngOut.format, 'png');
+
+    final jpeg = img.encodeJpg(_opaque(30, 90, 160), quality: 85);
+    final jpgOut = TargetCompressor.compressToTarget(
+      jpeg,
+      name: 'already.jpg',
+      options: CompressionOptions(
+        targetBytes: jpeg.length + 1024,
+        format: OutputFormat.jpeg,
+      ),
+    );
+    expect(jpgOut.passthrough, isTrue);
+    expect(identical(jpgOut.bytes, jpeg), isTrue);
+    expect(jpgOut.format, anyOf('jpg', 'jpeg'));
+
+    // 但强制 PNG 时 JPEG 输入必须真正转码，不能直通。
+    final converted = TargetCompressor.compressToTarget(
+      jpeg,
+      name: 'photo.jpg',
+      options: CompressionOptions(
+        targetBytes: jpeg.length + 4096,
+        format: OutputFormat.png,
+      ),
+    );
+    expect(converted.passthrough, isFalse);
+    expect(converted.format, 'png');
+    expect(converted.bytes.take(4), [0x89, 0x50, 0x4E, 0x47]);
+  });
+
+  test('PNG 字节被误命名为 .jpg 时，原样复用的格式标记应为 png', () {
+    final png = img.encodePng(_opaque(10, 20, 30));
+    final out = TargetCompressor.compressToTarget(
+      png,
+      name: 'mislabeled.jpg',
+      options: CompressionOptions(targetBytes: png.length + 1024),
+    );
+    expect(out.passthrough, isTrue);
+    expect(out.format, 'png');
+  });
 }

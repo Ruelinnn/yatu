@@ -279,12 +279,13 @@ class TargetCompressor {
       );
     }
 
-    // 指定大小模式：原图已经达标、又没强制转格式/缩尺寸 → 原样保留。
+    // 指定大小模式：原图已经达标或已经是指定的输出格式、又没要求缩尺寸 → 原样保留。
     // 自动模式不在此处放行：每张图先按 1600 / 82 重新编码，
     // 仅当重编码结果更大时才退回原图，避免大量已达标的小图被跳过而导致压缩效果不明显。
+    // 强制 PNG/JPEG 时，只有输入本身就是该格式才直通；格式不同仍必须转换。
     if (!auto &&
         !needsResize &&
-        options.format == OutputFormat.auto &&
+        _formatAllowsPassthrough(options.format, input) &&
         input.length <= target &&
         _passthroughKeepsPrivacy(input, options, jpegProbe: jpegProbe)) {
       return CompressedImage(
@@ -912,13 +913,32 @@ class TargetCompressor {
     im.iccProfile = null;
   }
 
-  /// 原样复用输入字节时确定输出格式：若字节实际是 JPEG 但文件名扩展名不是
-  /// JPEG（例如被误命名为 .png），统一标成 jpeg，避免 JPEG 字节顶着 .png 标签。
+  static bool _looksLikeJpeg(Uint8List input) =>
+      input.length >= 2 && input[0] == 0xFF && input[1] == 0xD8;
+
+  static bool _looksLikePng(Uint8List input) =>
+      input.length >= 8 &&
+      input[0] == 0x89 &&
+      input[1] == 0x50 &&
+      input[2] == 0x4E &&
+      input[3] == 0x47;
+
+  /// 指定大小模式下，输出格式与输入实际字节格式一致时才允许原样直通。
+  static bool _formatAllowsPassthrough(OutputFormat format, Uint8List input) {
+    return switch (format) {
+      OutputFormat.auto => true,
+      OutputFormat.png => _looksLikePng(input),
+      OutputFormat.jpeg => _looksLikeJpeg(input),
+    };
+  }
+
+  /// 原样复用输入字节时确定输出格式：以字节实际内容为准，文件名扩展名被误标时纠正。
   static String _passthroughFormat(String name, Uint8List input) {
     final ext = extensionOf(name).replaceFirst('.', '');
-    final looksJpeg =
-        input.length >= 2 && input[0] == 0xFF && input[1] == 0xD8;
-    if (looksJpeg && !kJpegExtensions.contains('.$ext')) return 'jpeg';
+    if (_looksLikeJpeg(input) && !kJpegExtensions.contains('.$ext')) {
+      return 'jpeg';
+    }
+    if (_looksLikePng(input) && ext != 'png') return 'png';
     return ext;
   }
 

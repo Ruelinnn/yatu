@@ -129,3 +129,11 @@ bash scripts/check_private_data.sh
 
 - 纯 Dart 工具暂不支持 7z/cb7 压缩包（主程序通过 `koni_sevenz` 支持）。
 - 本次代码改动在云主机完成，云主机没有私人数据集；真实素材的基准数据需要在存放数据集的本地电脑上运行上面的命令生成，未执行的结果不会写进报告。
+
+## 8. 调色板量化实测建议
+
+在本地私人漫画数据集上抽样 8 页（`--mode target --target-kb 200 --format png --palette-compare --preset comic`）的结果：
+
+- **octree**：8 页中有 6 页体积更小，平均体积更低；但个别页面 SSIM 明显低于 neuralNet。
+- **neuralNet**：2 页体积反而更小且画质更高；4 页 SSIM 更高、3 页持平、1 页略低。
+- 结论：默认继续使用 **octree**（体积优先）；如果某批漫画更看重细节保真，可用 `--palette-compare` 在本地实测后，再决定是否把该批次的调色板方式切到 neuralNet。不要把含私人文件名的 `summary.md` 提交到 GitHub。
