@@ -2,7 +2,7 @@
 library;
 
 /// 对外显示的版本号。
-const String kAppVersion = '1.2.2';
+const String kAppVersion = '2.0.0';
 
 /// 构建号（每次发布 +1）。
-const String kAppBuildNumber = '14';
+const String kAppBuildNumber = '15';
