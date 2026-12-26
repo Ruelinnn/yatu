@@ -454,7 +454,9 @@ class ZipReader {
   }) {
     if (e.isDirectory) return Uint8List(0);
     _ensureReadable(e, maxUncompressedBytes);
-    final out = BytesBuilder(copy: false);
+    // 必须复制每一块：stored 分支会复用 1MB 读缓冲，deflate 过滤器的输出也可能复用内存。
+    // 若 copy 为 false，BytesBuilder 只保存切片视图，后续块会覆盖前面的数据。
+    final out = BytesBuilder(copy: true);
     _streamInflate(
       e,
       maxUncompressedBytes: maxUncompressedBytes,
