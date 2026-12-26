@@ -19,7 +19,8 @@ Uint8List makeNoisyJpeg(int width, int height, {int quality = 95}) {
   final image = img.Image(width: width, height: height);
   for (var y = 0; y < height; y++) {
     for (var x = 0; x < width; x++) {
-      final base = 128 +
+      final base =
+          128 +
           (math.sin(x / 23.0) * 45).round() +
           (math.cos(y / 17.0) * 45).round() +
           (math.sin((x + y) / 41.0) * 25).round();
@@ -108,10 +109,7 @@ void main() {
       expect(out.width, lessThan(1600));
       expect(out.height, lessThan(1200));
       // 宽高比保持不变
-      expect(
-        (out.width / out.height - 1600 / 1200).abs(),
-        lessThan(0.01),
-      );
+      expect((out.width / out.height - 1600 / 1200).abs(), lessThan(0.01));
     });
 
     test('maxLongEdge 限制长边', () {
@@ -145,9 +143,7 @@ void main() {
     });
 
     test('不透明 PNG 自动模式转成 JPEG', () {
-      final opaquePng = img.encodePng(
-        img.decodeJpg(makeNoisyJpeg(300, 200))!,
-      );
+      final opaquePng = img.encodePng(img.decodeJpg(makeNoisyJpeg(300, 200))!);
       final out = TargetCompressor.compressToTarget(
         opaquePng,
         name: 'photo.png',
@@ -236,7 +232,12 @@ void main() {
     });
 
     test('16 位带透明 PNG 铺白底不溢出（输出仍是正常 JPEG）', () {
-      final src = img.Image(width: 40, height: 30, format: img.Format.uint16, numChannels: 4);
+      final src = img.Image(
+        width: 40,
+        height: 30,
+        format: img.Format.uint16,
+        numChannels: 4,
+      );
       for (var y = 0; y < 30; y++) {
         for (var x = 0; x < 40; x++) {
           src.setPixelRgba(x, y, 65535, 0, 0, x < 20 ? 0 : 65535);
@@ -246,7 +247,10 @@ void main() {
       final out = TargetCompressor.compressToTarget(
         png,
         name: 'deep.png',
-        options: const CompressionOptions(targetBytes: 500 * 1024, format: OutputFormat.jpeg),
+        options: const CompressionOptions(
+          targetBytes: 500 * 1024,
+          format: OutputFormat.jpeg,
+        ),
       );
       final decoded = img.decodeJpg(out.bytes)!;
       // 左半边全透明 → 铺白后接近白色；右半边是纯红。
@@ -344,6 +348,30 @@ void main() {
         throwsFormatException,
       );
     });
+
+    test('带大段 APP1/EXIF 的 JPEG 直接走 JPEG 解码器也能正常压缩', () {
+      final body = makeNoisyJpeg(640, 480, quality: 90);
+      const payloadLen = 12000;
+      final app1Len = payloadLen + 2;
+      final b = BytesBuilder();
+      b.add([0xFF, 0xD8, 0xFF, 0xE1, app1Len >> 8, app1Len & 0xFF]);
+      b.add('Exif\u0000\u0000'.codeUnits);
+      b.add(Uint8List(payloadLen));
+      b.add(body.sublist(2)); // 跳过原 SOI
+      final withBigExif = b.toBytes();
+      final out = TargetCompressor.compressToTarget(
+        withBigExif,
+        name: 'large_exif.jpg',
+        options: const CompressionOptions(
+          targetBytes: 1024 * 1024,
+          autoTarget: true,
+          preset: ContentPreset.photo,
+        ),
+      );
+      expect(out.format, 'jpeg');
+      expect(out.passthrough, isFalse);
+      expect(out.width, greaterThan(0));
+    });
   });
 
   group('formats', () {
@@ -419,9 +447,7 @@ void main() {
         ArchiveJob(
           sourcePath: source,
           outputPath: output,
-          options: const CompressionOptions(
-            targetBytes: 100 * 1024,
-          ),
+          options: const CompressionOptions(targetBytes: 100 * 1024),
         ),
         onProgress: progress.add,
         cancel: CancelFlag(),
@@ -438,7 +464,9 @@ void main() {
       expect(progress.last.stage, '完成');
 
       // 输出压缩包里的每张图都应 ≤ 目标（未压缩的小图除外）。
-      final outArchive = ZipDecoder().decodeBytes(File(output).readAsBytesSync());
+      final outArchive = ZipDecoder().decodeBytes(
+        File(output).readAsBytesSync(),
+      );
       final byName = {for (final f in outArchive.files) f.name: f};
       expect(byName.containsKey('info.txt'), isTrue);
       expect(String.fromCharCodes(byName['info.txt']!.content), 'hello comic');
@@ -449,7 +477,10 @@ void main() {
         expect(img.decodeJpg(bytes), isNotNull);
       }
       // 小图原样保留
-      expect(byName['comic/003.jpg']!.content.length, result.images[2].originalBytes);
+      expect(
+        byName['comic/003.jpg']!.content.length,
+        result.images[2].originalBytes,
+      );
       expect(result.images[2].skipped, isTrue);
 
       // 预览用接口能按条目名取回原始字节
@@ -478,7 +509,10 @@ void main() {
 
       expect(result.outputSize, lessThanOrEqualTo(target));
       expect(File(output).existsSync(), isTrue);
-      expect(ZipDecoder().decodeBytes(File(output).readAsBytesSync()).files, isNotEmpty);
+      expect(
+        ZipDecoder().decodeBytes(File(output).readAsBytesSync()).files,
+        isNotEmpty,
+      );
     });
 
     test('不透明 PNG 转 JPEG 时，输出条目扩展名同步改成 .jpg', () async {
@@ -523,10 +557,18 @@ void main() {
       expect(result.autoTarget, isTrue);
       expect(result.failedCount, 0);
       expect(result.compressedCount + result.skippedCount, 3);
-      final outArchive =
-          ZipDecoder().decodeBytes(File(output).readAsBytesSync());
-      expect(outArchive.files.map((f) => f.name).toSet(),
-          containsAll(['comic/001.jpg', 'comic/002.jpg', 'comic/003.jpg', 'info.txt']));
+      final outArchive = ZipDecoder().decodeBytes(
+        File(output).readAsBytesSync(),
+      );
+      expect(
+        outArchive.files.map((f) => f.name).toSet(),
+        containsAll([
+          'comic/001.jpg',
+          'comic/002.jpg',
+          'comic/003.jpg',
+          'info.txt',
+        ]),
+      );
     });
 
     test('取消后抛出 TaskCancelledException 且不产生输出文件', () async {
@@ -553,14 +595,12 @@ void main() {
     test('不是 zip 的文件给出友好错误', () {
       final fake = '${tempDir.path}/fake.zip';
       File(fake).writeAsStringSync('this is not a zip file at all');
-      expect(
-        () => scanArchive(fake),
-        throwsA(isA<ArchiveFormatException>()),
-      );
+      expect(() => scanArchive(fake), throwsA(isA<ArchiveFormatException>()));
     });
 
     test('没有图片的压缩包给出友好错误', () async {
-      final archive = Archive()..add(ArchiveFile.string('readme.txt', 'no images'));
+      final archive = Archive()
+        ..add(ArchiveFile.string('readme.txt', 'no images'));
       final path = '${tempDir.path}/noimg.zip';
       File(path).writeAsBytesSync(ZipEncoder().encodeBytes(archive));
       await expectLater(
@@ -591,10 +631,12 @@ void main() {
       final archive = Archive();
       for (var i = 0; i < count; i++) {
         // 每张尺寸略有不同，避免完全相同被当成同一张。
-        archive.add(ArchiveFile.bytes(
-          'pages/${(i + 1).toString().padLeft(3, '0')}.jpg',
-          makeNoisyJpeg(400 + i * 10, 300),
-        ));
+        archive.add(
+          ArchiveFile.bytes(
+            'pages/${(i + 1).toString().padLeft(3, '0')}.jpg',
+            makeNoisyJpeg(400 + i * 10, 300),
+          ),
+        );
       }
       archive.add(ArchiveFile.string('info.txt', 'hello'));
       final path = '${tempDir.path}/comic.cbz';
@@ -604,12 +646,14 @@ void main() {
 
     test('抽样最多 8 张、首尾都照顾到，原图与试压结果都写到临时目录', () {
       final source = writeArchive(20);
-      final report = sampleCompressionPreview(PreviewRequest(
-        sourcePath: source,
-        options: const CompressionOptions(targetBytes: 1, autoTarget: true),
-        tempDir: '${tempDir.path}/cache',
-        maxSamples: 8,
-      ));
+      final report = sampleCompressionPreview(
+        PreviewRequest(
+          sourcePath: source,
+          options: const CompressionOptions(targetBytes: 1, autoTarget: true),
+          tempDir: '${tempDir.path}/cache',
+          maxSamples: 8,
+        ),
+      );
       expect(report.imageCount, 20);
       expect(report.items.length, 8);
       expect(report.failedCount, 0);
@@ -625,18 +669,22 @@ void main() {
       }
       // 整包预估是一个合理的正数（这批小图本身已达标会原样保留，所以和原包大小接近）
       expect(report.estimatedOutputBytes, greaterThan(0));
-      expect(report.estimatedOutputBytes,
-          lessThan((report.archiveSize * 1.1).round()));
+      expect(
+        report.estimatedOutputBytes,
+        lessThan((report.archiveSize * 1.1).round()),
+      );
     });
 
     test('指定大小模式：试压结果不超过目标大小', () {
       final source = writeArchive(6);
       const target = 60 * 1024;
-      final report = sampleCompressionPreview(PreviewRequest(
-        sourcePath: source,
-        options: const CompressionOptions(targetBytes: target),
-        tempDir: '${tempDir.path}/cache2',
-      ));
+      final report = sampleCompressionPreview(
+        PreviewRequest(
+          sourcePath: source,
+          options: const CompressionOptions(targetBytes: target),
+          tempDir: '${tempDir.path}/cache2',
+        ),
+      );
       expect(report.items, isNotEmpty);
       for (final item in report.items) {
         expect(item.compressedBytes, lessThanOrEqualTo(target));
@@ -646,17 +694,21 @@ void main() {
     test('重复预览会清掉上一次的临时文件', () {
       final source = writeArchive(3);
       final dir = '${tempDir.path}/cache3';
-      sampleCompressionPreview(PreviewRequest(
-        sourcePath: source,
-        options: const CompressionOptions(targetBytes: 1, autoTarget: true),
-        tempDir: dir,
-      ));
-      final again = sampleCompressionPreview(PreviewRequest(
-        sourcePath: source,
-        options: const CompressionOptions(targetBytes: 1, autoTarget: true),
-        tempDir: dir,
-        maxSamples: 2,
-      ));
+      sampleCompressionPreview(
+        PreviewRequest(
+          sourcePath: source,
+          options: const CompressionOptions(targetBytes: 1, autoTarget: true),
+          tempDir: dir,
+        ),
+      );
+      final again = sampleCompressionPreview(
+        PreviewRequest(
+          sourcePath: source,
+          options: const CompressionOptions(targetBytes: 1, autoTarget: true),
+          tempDir: dir,
+          maxSamples: 2,
+        ),
+      );
       expect(again.items.length, 2);
       expect(Directory(dir).listSync().length, 4);
     });
@@ -665,16 +717,17 @@ void main() {
       final fake = '${tempDir.path}/fake.zip';
       File(fake).writeAsStringSync('not a zip');
       expect(
-        () => sampleCompressionPreview(PreviewRequest(
-          sourcePath: fake,
-          options: const CompressionOptions(targetBytes: 1, autoTarget: true),
-          tempDir: '${tempDir.path}/cache4',
-        )),
+        () => sampleCompressionPreview(
+          PreviewRequest(
+            sourcePath: fake,
+            options: const CompressionOptions(targetBytes: 1, autoTarget: true),
+            tempDir: '${tempDir.path}/cache4',
+          ),
+        ),
         throwsA(isA<ArchiveFormatException>()),
       );
     });
   });
-
 
   group('ContentPreset', () {
     const base = CompressionOptions(targetBytes: 1024);
@@ -688,7 +741,10 @@ void main() {
       expect(photo, isNot(base));
       expect(photo, isNot(comic));
       expect(photo, base.copyWith(preset: ContentPreset.photo));
-      expect(photo.hashCode, base.copyWith(preset: ContentPreset.photo).hashCode);
+      expect(
+        photo.hashCode,
+        base.copyWith(preset: ContentPreset.photo).hashCode,
+      );
     });
 
     test('自动模式按预设选择长边与质量', () {
@@ -702,13 +758,19 @@ void main() {
         input,
         name: 'a.jpg',
         options: const CompressionOptions(
-            targetBytes: 1, autoTarget: true, preset: ContentPreset.photo),
+          targetBytes: 1,
+          autoTarget: true,
+          preset: ContentPreset.photo,
+        ),
       );
       final comic = TargetCompressor.compressToTarget(
         input,
         name: 'a.jpg',
         options: const CompressionOptions(
-            targetBytes: 1, autoTarget: true, preset: ContentPreset.comic),
+          targetBytes: 1,
+          autoTarget: true,
+          preset: ContentPreset.comic,
+        ),
       );
       expect(general.width, 1600);
       expect(general.quality, kAutoQuality);
@@ -729,9 +791,12 @@ void main() {
         if (bytes[i] == 0xFF && bytes[i + 1] == 0xE1) {
           final len = (bytes[i + 2] << 8) | bytes[i + 3];
           if (bytes.length >= i + 2 + len &&
-              String.fromCharCodes(bytes.sublist(i + 4, i + 10)) == 'Exif\x00\x00') {
+              String.fromCharCodes(bytes.sublist(i + 4, i + 10)) ==
+                  'Exif\x00\x00') {
             return img.ExifData.fromInputBuffer(
-              img.InputBuffer(Uint8List.sublistView(bytes, i + 10, i + 2 + len)),
+              img.InputBuffer(
+                Uint8List.sublistView(bytes, i + 10, i + 2 + len),
+              ),
             );
           }
         }
@@ -744,7 +809,8 @@ void main() {
         if (bytes[i] == 0xFF && bytes[i + 1] == 0xE1) {
           final len = (bytes[i + 2] << 8) | bytes[i + 3];
           if (bytes.length >= i + 2 + len &&
-              String.fromCharCodes(bytes.sublist(i + 4, i + 10)) == 'Exif\x00\x00') {
+              String.fromCharCodes(bytes.sublist(i + 4, i + 10)) ==
+                  'Exif\x00\x00') {
             return true;
           }
         }
@@ -756,7 +822,13 @@ void main() {
       final image = img.Image(width: 640, height: 480);
       for (var y = 0; y < 480; y++) {
         for (var x = 0; x < 640; x++) {
-          image.setPixelRgb(x, y, (x * 3) % 256, (y * 2) % 256, ((x + y) * 2) % 256);
+          image.setPixelRgb(
+            x,
+            y,
+            (x * 3) % 256,
+            (y * 2) % 256,
+            ((x + y) * 2) % 256,
+          );
         }
       }
       final exif = img.ExifData();
@@ -807,9 +879,18 @@ void main() {
       expect(rawExif.imageIfd.orientation, 1);
       final decoded = img.decodeImage(out.bytes)!;
       // 拍摄时间
-      expect(decoded.exif.exifIfd[0x9003]?.toString(), contains('2025:05:06 07:08:09'));
-      expect(decoded.exif.exifIfd[0x9004]?.toString(), contains('2025:05:06 07:08:09'));
-      expect(decoded.exif.imageIfd[0x0132]?.toString(), contains('2025:05:06 07:08:09'));
+      expect(
+        decoded.exif.exifIfd[0x9003]?.toString(),
+        contains('2025:05:06 07:08:09'),
+      );
+      expect(
+        decoded.exif.exifIfd[0x9004]?.toString(),
+        contains('2025:05:06 07:08:09'),
+      );
+      expect(
+        decoded.exif.imageIfd[0x0132]?.toString(),
+        contains('2025:05:06 07:08:09'),
+      );
       // 相机参数
       expect(decoded.exif.imageIfd[0x0110]?.toString(), 'TestCam');
       expect(decoded.exif.exifIfd[0xA434]?.toString(), 'TestLens 50mm');
@@ -1006,12 +1087,19 @@ void main() {
       expect(base.keepExifGps, isFalse);
       expect(base.keepExifOther, isFalse);
       expect(base.keepExifYear, isNull);
-      final kept = base.copyWith(keepExif: true, keepExifGps: true, keepExifYear: 2025);
+      final kept = base.copyWith(
+        keepExif: true,
+        keepExifGps: true,
+        keepExifYear: 2025,
+      );
       expect(kept.keepExif, isTrue);
       expect(kept.keepExifGps, isTrue);
       expect(kept.keepExifYear, 2025);
       expect(kept, isNot(base));
-      expect(kept, base.copyWith(keepExif: true, keepExifGps: true, keepExifYear: 2025));
+      expect(
+        kept,
+        base.copyWith(keepExif: true, keepExifGps: true, keepExifYear: 2025),
+      );
       expect(kept.copyWith(clearKeepExifYear: true).keepExifYear, isNull);
     });
   });
@@ -1021,7 +1109,8 @@ void main() {
       final im = img.Image(width: w, height: h);
       for (var y = 0; y < h; y++) {
         for (var x = 0; x < w; x++) {
-          final line = (x ~/ 24 + y ~/ 24) % 2 == 0 && (x % 24 < 2 || y % 24 < 2);
+          final line =
+              (x ~/ 24 + y ~/ 24) % 2 == 0 && (x % 24 < 2 || y % 24 < 2);
           final r = line ? 20 : (x < w ~/ 2 ? 245 : 230);
           final g = line ? 20 : (y < h ~/ 2 ? 240 : 120);
           final b = line ? 20 : (x % 80 < 40 ? 235 : 60);
@@ -1077,7 +1166,7 @@ void main() {
       expectBaseline420(out.bytes, '漫画自动模式');
     });
 
-    test('漫画浏览优化下，低质量 4:4:4 原图也不会原样直通', () {
+    test('漫画浏览优化下，低质量 4:4:4 原图也绝不越压越大', () {
       final original = img.encodeJpg(
         makeComic(800, 600),
         quality: 10,
@@ -1093,9 +1182,38 @@ void main() {
           comicBrowseOptimize: true,
         ),
       );
-      expect(out.passthrough, isFalse);
-      expect(out.format, 'jpeg');
-      expectBaseline420(out.bytes, '低质量 4:4:4 原图');
+      expect(out.bytes.length, lessThanOrEqualTo(original.length));
+      if (out.passthrough) {
+        // 降到下限仍比原图大：原样保留，但日志会通过 passthrough 明确标记。
+        expect(out.bytes, original);
+      } else {
+        expect(out.format, 'jpeg');
+        expect(out.quality, lessThan(kComicAutoQuality));
+        expectBaseline420(out.bytes, '低质量 4:4:4 原图');
+      }
+    });
+
+    test('漫画浏览优化下，重编码变大时逐档降质量，不增加体积', () {
+      final original = img.encodeJpg(
+        makeComic(1200, 1700),
+        quality: 55,
+        chroma: img.JpegChroma.yuv444,
+      );
+      final out = TargetCompressor.compressToTarget(
+        original,
+        name: 'tight_comic.jpg',
+        options: const CompressionOptions(
+          targetBytes: 1,
+          autoTarget: true,
+          preset: ContentPreset.comic,
+          comicBrowseOptimize: true,
+        ),
+      );
+      expect(out.bytes.length, lessThanOrEqualTo(original.length));
+      if (!out.passthrough) {
+        expect(out.quality, lessThanOrEqualTo(85));
+        expectBaseline420(out.bytes, '重编码变大的漫画页');
+      }
     });
 
     test('指定大小模式下，4:4:4 旧漫画页即使远小于目标也会重编码为 4:2:0', () {
@@ -1250,13 +1368,19 @@ void main() {
       expect(TargetCompressor.readImageDimensions(Uint8List(10)), isNull);
       final short = Uint8List.fromList(<int>[
         ...'RIFF'.codeUnits,
-        0, 0, 0, 0,
+        0,
+        0,
+        0,
+        0,
         ...'WEBPVP8X'.codeUnits,
       ]);
       expect(TargetCompressor.readImageDimensions(short), isNull);
       final unknown = Uint8List.fromList(<int>[
         ...'RIFF'.codeUnits,
-        0, 0, 0, 0,
+        0,
+        0,
+        0,
+        0,
         ...'WEBPAAAA'.codeUnits,
         ...List.filled(12, 0),
       ]);
@@ -1277,8 +1401,13 @@ void main() {
           name: 'huge.webp',
           options: const CompressionOptions(targetBytes: 1, autoTarget: true),
         ),
-        throwsA(isA<FormatException>()
-            .having((e) => e.message, 'message', contains('图片尺寸过大'))),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('图片尺寸过大'),
+          ),
+        ),
       );
     });
   });

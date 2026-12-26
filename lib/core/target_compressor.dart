@@ -103,7 +103,8 @@ class _JpegProbe {
   final double lumaQuantAvg;
 
   /// 可以在阅读优化里原样复用：标准基线、4:2:0、无多余元数据。
-  bool get reusable => isJpeg && sofMarker == 0xC0 && !hasMetadata && sampling420;
+  bool get reusable =>
+      isJpeg && sofMarker == 0xC0 && !hasMetadata && sampling420;
 }
 
 /// JPEG 试压结果。
@@ -151,7 +152,8 @@ class TargetCompressor {
     // 先只读文件头获取尺寸，超限时在解码前抛出异常，避免进入解码阶段。
     final headerDims = readImageDimensions(input);
     _checkPixelBudget(headerDims);
-    final isJpegInput = kJpegExtensions.contains(extensionOf(name)) ||
+    final isJpegInput =
+        kJpegExtensions.contains(extensionOf(name)) ||
         (input.length >= 2 && input[0] == 0xFF && input[1] == 0xD8);
     final jpegProbe = isJpegInput ? _probeJpeg(input) : null;
 
@@ -202,7 +204,14 @@ class TargetCompressor {
 
     img.Image? decoded;
     try {
-      decoded = img.decodeImage(input);
+      // image 包的 decodeImage 会先用 findDecoderForData/isValidFile 做格式嗅探；
+      // 实测 60MP、带大段 EXIF 的标准 JPEG 会被误判无效而返回 null，但同一个
+      // JpegDecoder 直接解码是正常的。JPEG 直接交给专用解码器，绕过这层嗅探。
+      final isJpegMagic =
+          input.length >= 2 && input[0] == 0xFF && input[1] == 0xD8;
+      decoded = isJpegMagic
+          ? img.JpegDecoder().decode(input)
+          : img.decodeImage(input);
     } catch (_) {
       throw const FormatException('无法解码，可能不是受支持的图片格式');
     }
@@ -231,8 +240,8 @@ class TargetCompressor {
     final preset = options.preset;
     final manualCap = comicBrowse
         ? (options.maxLongEdge == null
-            ? kComicAutoLongEdge
-            : math.min(options.maxLongEdge!, kComicAutoLongEdge))
+              ? kComicAutoLongEdge
+              : math.min(options.maxLongEdge!, kComicAutoLongEdge))
         : options.maxLongEdge;
     final cap = auto
         ? (options.maxLongEdge ?? autoLongEdgeFor(preset))
@@ -293,7 +302,8 @@ class TargetCompressor {
     // 强制 PNG/JPEG 时，只有输入本身就是该格式才直通；格式不同仍必须转换。
     // 漫画浏览优化：原图若不是手机硬件解码友好的基线 4:2:0（如旧漫画 4:4:4/渐进式/带元数据），
     // 或尺寸超过漫画长边，即使小于目标也必须重编码，不能原样直通继续卡顿。
-    final browseReady = jpegProbe != null &&
+    final browseReady =
+        jpegProbe != null &&
         jpegProbe.reusable &&
         headerDims != null &&
         math.max(headerDims.$1, headerDims.$2) <= kComicAutoLongEdge;
@@ -353,20 +363,35 @@ class TargetCompressor {
           );
         }
       } else {
-        final bytes = _encodeJpeg(
-          browseImg,
-          kComicAutoQuality,
+        final normalized = _encodeComicJpegNoLarger(
+          image: browseImg,
+          input: input,
           exif: preservedExif,
+          allowPassthrough:
+              !needsResize &&
+              input.length <= target &&
+              _passthroughKeepsPrivacy(input, options, jpegProbe: jpegProbe),
         );
-        if (bytes.length <= target) {
+        if (normalized.passthrough) {
           return CompressedImage(
-            bytes: bytes,
+            bytes: input,
+            format: jpegPassthroughFormat,
+            width: srcW,
+            height: srcH,
+            sourceWidth: srcW,
+            sourceHeight: srcH,
+            passthrough: true,
+          );
+        }
+        if (normalized.bytes.length <= target) {
+          return CompressedImage(
+            bytes: normalized.bytes,
             format: 'jpeg',
             width: browseW,
             height: browseH,
             sourceWidth: srcW,
             sourceHeight: srcH,
-            quality: kComicAutoQuality,
+            quality: normalized.quality,
           );
         }
       }
@@ -420,8 +445,11 @@ class TargetCompressor {
         // 漫画以线稿和网点为主，减色可显著减小体积。透明图不做减色，避免破坏透明通道；
         // 照片预设不做减色，避免破坏色彩过渡。
         if (!transparent && preset != ContentPreset.photo) {
-          final palette =
-              _encodePalettePngWithinTarget(resized, target, paletteQuantizer);
+          final palette = _encodePalettePngWithinTarget(
+            resized,
+            target,
+            paletteQuantizer,
+          );
           if (palette != null) {
             return CompressedImage(
               bytes: palette,
@@ -479,24 +507,22 @@ class TargetCompressor {
 
   static void _throwTooLarge(int w, int h) {
     final mp = ((w / (1024 * 1024)) * (h / (1024 * 1024))).toStringAsFixed(1);
-    throw FormatException(
-      '图片尺寸过大（$w×$h，约 $mp 百万像素），为免内存不足已跳过，原图保留',
-    );
+    throw FormatException('图片尺寸过大（$w×$h，约 $mp 百万像素），为免内存不足已跳过，原图保留');
   }
 
   /// 自动模式默认的长边上限（按内容预设）。
   static int autoLongEdgeFor(ContentPreset preset) => switch (preset) {
-        ContentPreset.photo => kPhotoAutoLongEdge,
-        ContentPreset.comic => kComicAutoLongEdge,
-        ContentPreset.general => kAutoLongEdge,
-      };
+    ContentPreset.photo => kPhotoAutoLongEdge,
+    ContentPreset.comic => kComicAutoLongEdge,
+    ContentPreset.general => kAutoLongEdge,
+  };
 
   /// 自动模式使用的 JPEG 质量（按内容预设）。
   static int autoQualityFor(ContentPreset preset) => switch (preset) {
-        ContentPreset.photo => kPhotoAutoQuality,
-        ContentPreset.comic => kComicAutoQuality,
-        ContentPreset.general => kAutoQuality,
-      };
+    ContentPreset.photo => kPhotoAutoQuality,
+    ContentPreset.comic => kComicAutoQuality,
+    ContentPreset.general => kAutoQuality,
+  };
 
   /// 从文件头直接读宽高（PNG / JPEG / GIF / BMP / WebP），不解码像素；认不出返回 null。
   static (int, int)? readImageDimensions(Uint8List b) {
@@ -510,10 +536,7 @@ class TargetCompressor {
       if (w > 0 && h > 0) return (w, h);
       return null;
     }
-    if (b.length >= 10 &&
-        b[0] == 0x47 &&
-        b[1] == 0x49 &&
-        b[2] == 0x46) {
+    if (b.length >= 10 && b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) {
       final w = b[6] | (b[7] << 8);
       final h = b[8] | (b[9] << 8);
       if (w > 0 && h > 0) return (w, h);
@@ -572,14 +595,17 @@ class TargetCompressor {
           i++;
           continue;
         }
-        if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+        if (marker == 0xD8 ||
+            marker == 0x01 ||
+            (marker >= 0xD0 && marker <= 0xD7)) {
           i += 2;
           continue;
         }
         if (marker == 0xDA || marker == 0xD9) break; // 进入压缩数据 / 文件结束
         final len = (b[i + 2] << 8) | b[i + 3];
         if (len < 2) break;
-        final isSof = (marker >= 0xC0 && marker <= 0xC3) ||
+        final isSof =
+            (marker >= 0xC0 && marker <= 0xC3) ||
             (marker >= 0xC5 && marker <= 0xC7) ||
             (marker >= 0xC9 && marker <= 0xCB) ||
             (marker >= 0xCD && marker <= 0xCF);
@@ -675,26 +701,50 @@ class TargetCompressor {
     }
 
     final quality = autoQualityFor(preset);
-    final bytes = _encodeJpeg(resized, quality, exif: exif);
-    // 重编码后体积反而更大（原图已是高压缩 JPEG，或很小的 PNG / BMP / WebP 转为 JPEG 后变大）：
-    // 尺寸未超限时保留原图，避免输出比输入更大。
-    // 例外：漫画浏览优化下，原图若是 4:4:4/渐进式/带元数据的 JPEG，
-    // 即使稍大也换成基线 4:2:0，优先保证翻页流畅（体积通常仍会明显更小）。
+    final canKeepOriginal =
+        !needsResize &&
+        _passthroughKeepsPrivacy(input, options, jpegProbe: jpegProbe);
+    // 漫画浏览优化下，原图若是 4:4:4/渐进式/带元数据的 JPEG，优先规整成基线 4:2:0；
+    // 但规整后如果反而更大，先逐档降质量尝试；仍不更小则原样保留，绝不越压越大。
     final badBrowseJpeg =
         comicBrowse && jpegProbe != null && !jpegProbe.reusable;
-    if (!needsResize &&
-        !badBrowseJpeg &&
-        bytes.length >= input.length &&
-        _passthroughKeepsPrivacy(input, options, jpegProbe: jpegProbe)) {
-      return CompressedImage(
-        bytes: input,
-        format: _passthroughFormat(name, input),
-        width: srcW,
-        height: srcH,
-        sourceWidth: srcW,
-        sourceHeight: srcH,
-        passthrough: true,
+    Uint8List bytes;
+    var outQuality = quality;
+    if (badBrowseJpeg) {
+      final normalized = _encodeComicJpegNoLarger(
+        image: resized,
+        input: input,
+        exif: exif,
+        allowPassthrough: true,
       );
+      if (normalized.passthrough) {
+        return CompressedImage(
+          bytes: input,
+          format: _passthroughFormat(name, input),
+          width: srcW,
+          height: srcH,
+          sourceWidth: srcW,
+          sourceHeight: srcH,
+          passthrough: true,
+        );
+      }
+      bytes = normalized.bytes;
+      outQuality = normalized.quality;
+    } else {
+      bytes = _encodeJpeg(resized, quality, exif: exif);
+      // 重编码后体积反而更大（原图已是高压缩 JPEG，或很小的 PNG / BMP / WebP 转为 JPEG 后变大）：
+      // 尺寸未超限时保留原图，避免输出比输入更大。
+      if (canKeepOriginal && bytes.length >= input.length) {
+        return CompressedImage(
+          bytes: input,
+          format: _passthroughFormat(name, input),
+          width: srcW,
+          height: srcH,
+          sourceWidth: srcW,
+          sourceHeight: srcH,
+          passthrough: true,
+        );
+      }
     }
     return CompressedImage(
       bytes: bytes,
@@ -703,7 +753,7 @@ class TargetCompressor {
       height: h,
       sourceWidth: srcW,
       sourceHeight: srcH,
-      quality: quality,
+      quality: outQuality,
     );
   }
 
@@ -770,6 +820,38 @@ class TargetCompressor {
     return _JpegAttempt(best, bestQ, floor.length);
   }
 
+  /// 漫画页规整为基线 4:2:0。若按默认画质 85 重编码反而比原图更大，
+  /// 逐档降质量直到体积小于原图；仍然压不小且允许保留原图时，返回原图直通。
+  static ({Uint8List bytes, int quality, bool passthrough})
+  _encodeComicJpegNoLarger({
+    required img.Image image,
+    required Uint8List input,
+    required img.ExifData? exif,
+    required bool allowPassthrough,
+  }) {
+    final first = _encodeJpeg(image, kComicAutoQuality, exif: exif);
+    if (first.length <= input.length) {
+      return (bytes: first, quality: kComicAutoQuality, passthrough: false);
+    }
+    var smallest = first;
+    var smallestQ = kComicAutoQuality;
+    for (final q in const [78, 70, 62, 55, 48, 42, 36, 30]) {
+      final candidate = _encodeJpeg(image, q, exif: exif);
+      if (candidate.length <= input.length) {
+        return (bytes: candidate, quality: q, passthrough: false);
+      }
+      if (candidate.length < smallest.length) {
+        smallest = candidate;
+        smallestQ = q;
+      }
+    }
+    if (allowPassthrough) {
+      return (bytes: input, quality: 0, passthrough: true);
+    }
+    // 必须改尺寸/清元数据时不能再保留原图，取最小档并记录真实质量。
+    return (bytes: smallest, quality: smallestQ, passthrough: false);
+  }
+
   /// 编码基线 JPEG。统一使用 4:2:0（体积更小，手机硬件解码器原生支持，翻页更快）。
   /// [exif] 非空时写回已重置方向标签的 EXIF；为空时清空元数据。
   static Uint8List _encodeJpeg(
@@ -795,14 +877,39 @@ class TargetCompressor {
   static const Set<int> _cameraExifTags = {
     0x829A, 0x829D, 0x8822, 0x8827, 0x8830, 0x8832, // 曝光/光圈/ISO
     0x9000, 0x9101, 0x9102, // ExifVersion / 色彩分量 / 压缩位数
-    0x9201, 0x9202, 0x9203, 0x9204, 0x9205, 0x9206, 0x9207, 0x9208, 0x9209, 0x920A, 0x9214,
+    0x9201,
+    0x9202,
+    0x9203,
+    0x9204,
+    0x9205,
+    0x9206,
+    0x9207,
+    0x9208,
+    0x9209,
+    0x920A,
+    0x9214,
     0xA000, 0xA001, 0xA20E, 0xA20F, 0xA210, 0xA215, 0xA217, // 色彩空间/焦平面/感光方式
-    0xA401, 0xA402, 0xA403, 0xA404, 0xA405, 0xA406, 0xA407, 0xA408, 0xA409, 0xA40A, 0xA40C,
+    0xA401,
+    0xA402,
+    0xA403,
+    0xA404,
+    0xA405,
+    0xA406,
+    0xA407,
+    0xA408,
+    0xA409,
+    0xA40A,
+    0xA40C,
     0xA432, 0xA433, 0xA434, // 镜头型号等（不含镜头序列号）
   };
   // EXIF 内部指针、缩略图偏移与方向标签：不参与白名单拷贝，由写出逻辑自动维护。
   static const Set<int> _exifStructuralTags = {
-    0x8769, 0x8825, 0xA005, 0x0201, 0x0202, 0x0112,
+    0x8769,
+    0x8825,
+    0xA005,
+    0x0201,
+    0x0202,
+    0x0112,
   };
 
   static img.ExifData _cloneExif(img.ExifData exif) {
@@ -847,8 +954,9 @@ class TargetCompressor {
     final year = options.keepExifYear;
     if (year != null) {
       final date = _exifDateString(exif);
-      final shotYear =
-          date != null && date.length >= 4 ? int.tryParse(date.substring(0, 4)) : null;
+      final shotYear = date != null && date.length >= 4
+          ? int.tryParse(date.substring(0, 4))
+          : null;
       if (shotYear != year) return null;
     }
 
@@ -1019,7 +1127,8 @@ class TargetCompressor {
         b[3] == 0x47) {
       var i = 8;
       while (i + 12 <= b.length) {
-        final len = (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
+        final len =
+            (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
         final type = String.fromCharCodes(b.sublist(i + 4, i + 8));
         if (type == 'eXIf' ||
             type == 'iCCP' ||
@@ -1047,7 +1156,8 @@ class TargetCompressor {
       var i = 12;
       while (i + 8 <= b.length) {
         final type = String.fromCharCodes(b.sublist(i, i + 4));
-        final len = b[i + 4] | (b[i + 5] << 8) | (b[i + 6] << 16) | (b[i + 7] << 24);
+        final len =
+            b[i + 4] | (b[i + 5] << 8) | (b[i + 6] << 16) | (b[i + 7] << 24);
         if (type == 'EXIF' || type == 'XMP ' || type == 'ICCP') return true;
         if (len < 0) break;
         i += 8 + len + (len & 1);
@@ -1093,7 +1203,9 @@ class TargetCompressor {
         continue;
       }
       // 无长度字段的标记（填充、RST、SOI/EOI）。
-      if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+      if (marker == 0xD8 ||
+          marker == 0x01 ||
+          (marker >= 0xD0 && marker <= 0xD7)) {
         i += 2;
         continue;
       }
@@ -1166,18 +1278,13 @@ class TargetCompressor {
 
   /// 缩小图片：降幅大（≤ 75%）统一用 area average（快且抗锯齿）；
   /// 轻度缩小时漫画用 cubic 保留线条与文字锐度，其余用线性插值。
-  static img.Image _resize(
-    img.Image src,
-    int w,
-    int h,
-    ContentPreset preset,
-  ) {
+  static img.Image _resize(img.Image src, int w, int h, ContentPreset preset) {
     final ratio = w / src.width;
     final interpolation = ratio <= 0.75
         ? img.Interpolation.average
         : preset == ContentPreset.comic
-            ? img.Interpolation.cubic
-            : img.Interpolation.linear;
+        ? img.Interpolation.cubic
+        : img.Interpolation.linear;
     return img.copyResize(
       src,
       width: w,
