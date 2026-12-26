@@ -141,6 +141,7 @@ class TargetCompressor {
     img.QuantizeMethod paletteQuantizer = img.QuantizeMethod.octree,
   }) {
     final auto = options.autoTarget;
+    final comicBrowse = options.comicBrowseOptimize && !options.readerOptimize;
     final target = targetBytesOverride ?? options.targetBytes;
     // 将解码器的全局像素上限收紧到同一水平，作为文件头无法识别时的兜底保护。
     if (img.Decoder.defaultMaxPixels > kMaxSafePixels ||
@@ -225,10 +226,17 @@ class TargetCompressor {
       OutputFormat.auto => transparent,
     };
 
-    // 实际生效的长边上限：自动模式按内容预设取默认值，可被高级选项覆盖。
+    // 实际生效的长边上限：自动模式按内容预设取默认值，可被高级选项覆盖；
+    // 漫画浏览优化在指定大小模式下也限制到漫画长边，避免超大页图继续拖慢翻页。
     final preset = options.preset;
-    final cap =
-        auto ? (options.maxLongEdge ?? autoLongEdgeFor(preset)) : options.maxLongEdge;
+    final manualCap = comicBrowse
+        ? (options.maxLongEdge == null
+            ? kComicAutoLongEdge
+            : math.min(options.maxLongEdge!, kComicAutoLongEdge))
+        : options.maxLongEdge;
+    final cap = auto
+        ? (options.maxLongEdge ?? autoLongEdgeFor(preset))
+        : manualCap;
     final needsResize = cap != null && longEdge > cap;
 
     // 阅读优化：不透明图统一编码为「基线 JPEG + 4:2:0 色度 + 去除元数据」，
@@ -283,7 +291,14 @@ class TargetCompressor {
     // 自动模式不在此处放行：每张图先按 1600 / 82 重新编码，
     // 仅当重编码结果更大时才退回原图，避免大量已达标的小图被跳过而导致压缩效果不明显。
     // 强制 PNG/JPEG 时，只有输入本身就是该格式才直通；格式不同仍必须转换。
+    // 漫画浏览优化：原图若不是手机硬件解码友好的基线 4:2:0（如旧漫画 4:4:4/渐进式/带元数据），
+    // 或尺寸超过漫画长边，即使小于目标也必须重编码，不能原样直通继续卡顿。
+    final browseReady = jpegProbe != null &&
+        jpegProbe.reusable &&
+        headerDims != null &&
+        math.max(headerDims.$1, headerDims.$2) <= kComicAutoLongEdge;
     if (!auto &&
+        !(comicBrowse && !browseReady) &&
         !needsResize &&
         _formatAllowsPassthrough(options.format, input) &&
         input.length <= target &&
@@ -312,6 +327,51 @@ class TargetCompressor {
     // 底图已经就绪，原始解码图不再需要。
     oriented = null;
 
+    // 漫画浏览优化（指定大小模式）：先按漫画阅读规格规整一次（长边 ≤ 1600、
+    // 基线 4:2:0、质量 85）；不超过目标就直接输出，超过目标再走下面的指定大小循环。
+    // 这样即使每张目标很大，旧漫画页也不会以 4:4:4 原样直通而继续卡顿。
+    if (comicBrowse && !auto) {
+      final browseW = needsResize
+          ? math.max(1, (srcW * (cap / longEdge)).round())
+          : srcW;
+      final browseH = needsResize
+          ? math.max(1, (srcH * (cap / longEdge)).round())
+          : srcH;
+      final browseImg = (browseW == work.width && browseH == work.height)
+          ? work
+          : _resize(work, browseW, browseH, preset);
+      if (wantPng) {
+        final bytes = _encodePng(browseImg);
+        if (bytes.length <= target) {
+          return CompressedImage(
+            bytes: bytes,
+            format: 'png',
+            width: browseW,
+            height: browseH,
+            sourceWidth: srcW,
+            sourceHeight: srcH,
+          );
+        }
+      } else {
+        final bytes = _encodeJpeg(
+          browseImg,
+          kComicAutoQuality,
+          exif: preservedExif,
+        );
+        if (bytes.length <= target) {
+          return CompressedImage(
+            bytes: bytes,
+            format: 'jpeg',
+            width: browseW,
+            height: browseH,
+            sourceWidth: srcW,
+            sourceHeight: srcH,
+            quality: kComicAutoQuality,
+          );
+        }
+      }
+    }
+
     if (auto) {
       return _compressAuto(
         work: work,
@@ -326,6 +386,7 @@ class TargetCompressor {
         srcH: srcH,
         longEdge: longEdge,
         jpegProbe: jpegProbe,
+        comicBrowse: comicBrowse,
       );
     }
 
@@ -572,6 +633,7 @@ class TargetCompressor {
     required int srcH,
     required int longEdge,
     _JpegProbe? jpegProbe,
+    required bool comicBrowse,
   }) {
     final needsResize = cap != null && longEdge > cap;
     var w = srcW;
@@ -613,10 +675,15 @@ class TargetCompressor {
     }
 
     final quality = autoQualityFor(preset);
-    final bytes = _encodeAutoJpeg(resized, preset, input.length, quality, exif);
+    final bytes = _encodeJpeg(resized, quality, exif: exif);
     // 重编码后体积反而更大（原图已是高压缩 JPEG，或很小的 PNG / BMP / WebP 转为 JPEG 后变大）：
     // 尺寸未超限时保留原图，避免输出比输入更大。
+    // 例外：漫画浏览优化下，原图若是 4:4:4/渐进式/带元数据的 JPEG，
+    // 即使稍大也换成基线 4:2:0，优先保证翻页流畅（体积通常仍会明显更小）。
+    final badBrowseJpeg =
+        comicBrowse && jpegProbe != null && !jpegProbe.reusable;
     if (!needsResize &&
+        !badBrowseJpeg &&
         bytes.length >= input.length &&
         _passthroughKeepsPrivacy(input, options, jpegProbe: jpegProbe)) {
       return CompressedImage(
@@ -638,29 +705,6 @@ class TargetCompressor {
       sourceHeight: srcH,
       quality: quality,
     );
-  }
-
-  /// 自动模式 JPEG 编码：普通/照片预设直接 4:2:0 编码一次；
-  /// 漫画预设先试 4:4:4 保住彩色文字边缘，若体积不超过原图就直接复用这次编码结果，
-  /// 只有超标时才再按 4:2:0 重新编码，避免为判断体积而重复编码。
-  static Uint8List _encodeAutoJpeg(
-    img.Image im,
-    ContentPreset preset,
-    int inputLength,
-    int quality,
-    img.ExifData? exif,
-  ) {
-    if (preset != ContentPreset.comic) {
-      return _encodeJpeg(im, quality, exif: exif);
-    }
-    final hd = _encodeJpeg(
-      im,
-      quality,
-      chroma: img.JpegChroma.yuv444,
-      exif: exif,
-    );
-    if (hd.length <= inputLength) return hd;
-    return _encodeJpeg(im, quality, exif: exif);
   }
 
   static _JpegAttempt _encodeJpegWithinTarget(
@@ -726,8 +770,7 @@ class TargetCompressor {
     return _JpegAttempt(best, bestQ, floor.length);
   }
 
-  /// 编码基线 JPEG。默认 4:2:0（体积更小，手机硬件解码器原生支持）；
-  /// 漫画预设可通过 [chroma] 使用 4:4:4 保留彩色文字边缘。
+  /// 编码基线 JPEG。统一使用 4:2:0（体积更小，手机硬件解码器原生支持，翻页更快）。
   /// [exif] 非空时写回已重置方向标签的 EXIF；为空时清空元数据。
   static Uint8List _encodeJpeg(
     img.Image im,

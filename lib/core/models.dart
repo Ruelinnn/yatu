@@ -24,15 +24,29 @@ enum OutputFormat {
   png,
 }
 
-/// 压缩内容预设：按常见图片类型调整默认清晰度与缩放策略。
-enum ContentPreset {
-  /// 通用：均衡体积与清晰度（长边 1600、质量 82、4:2:0）。
-  general,
-
-  /// 普通照片：保留更大尺寸与色彩过渡（长边 1920、质量 85，不做调色板减色）。
+/// 自动识别出的压缩包内容类型。
+enum ArchiveContentKind {
+  /// 更像照片集/图包。
   photo,
 
-  /// 普通漫画：轻度缩放更锐利，彩色文字边缘可保留 4:4:4 色度（长边 1600、质量 85）。
+  /// 更像漫画/条漫/扫描件。
+  comic,
+
+  /// 线索不足，保留用户当前选择的内容预设。
+  unknown,
+}
+
+/// 压缩内容预设：按常见图片类型调整默认清晰度与缩放策略。
+enum ContentPreset {
+  /// 通用：均衡体积与清晰度（长边 1600、质量 82、4:2:0）；
+  /// 压缩包被识别为漫画时自动改用漫画浏览优化参数。
+  general,
+
+  /// 普通照片：保留更大尺寸与色彩过渡（长边 1920、质量 85，不做调色板减色）；
+  /// 同一批里如果混有漫画，会按压缩包内容自动识别并改用漫画浏览优化参数。
+  photo,
+
+  /// 普通漫画：长边 1600、质量 85、统一基线 JPEG 4:2:0（手机硬件解码更顺滑）。
   comic,
 }
 
@@ -53,6 +67,7 @@ class CompressionOptions {
     this.minQuality = 40,
     this.autoTarget = false,
     this.readerOptimize = false,
+    this.comicBrowseOptimize = false,
   });
 
   /// 目标大小（字节）。
@@ -101,6 +116,12 @@ class CompressionOptions {
   /// 统一为基线 JPEG（4:2:0）、长边 ≤ 1600、去除 EXIF 等元数据；已符合要求的 JPEG 原样复用。
   final bool readerOptimize;
 
+  /// 漫画浏览优化（用于自动识别出的漫画或普通漫画预设）：
+  /// 自动模式下统一基线 JPEG 4:2:0、长边 ≤ 1600、质量 85；
+  /// 指定大小模式下即使原图小于目标，也会先把非基线 4:2:0（如 4:4:4/渐进式/带元数据）
+  /// 的旧漫画页重编码为手机硬件解码友好的基线 4:2:0，避免原样直通导致翻页卡顿。
+  final bool comicBrowseOptimize;
+
   CompressionOptions copyWith({
     int? targetBytes,
     SizeMode? sizeMode,
@@ -118,6 +139,7 @@ class CompressionOptions {
     int? minQuality,
     bool? autoTarget,
     bool? readerOptimize,
+    bool? comicBrowseOptimize,
   }) {
     return CompressionOptions(
       targetBytes: targetBytes ?? this.targetBytes,
@@ -135,6 +157,8 @@ class CompressionOptions {
       minQuality: minQuality ?? this.minQuality,
       autoTarget: autoTarget ?? this.autoTarget,
       readerOptimize: readerOptimize ?? this.readerOptimize,
+      comicBrowseOptimize:
+          comicBrowseOptimize ?? this.comicBrowseOptimize,
     );
   }
 
@@ -154,7 +178,8 @@ class CompressionOptions {
       other.maxLongEdge == maxLongEdge &&
       other.minQuality == minQuality &&
       other.autoTarget == autoTarget &&
-      other.readerOptimize == readerOptimize;
+      other.readerOptimize == readerOptimize &&
+      other.comicBrowseOptimize == comicBrowseOptimize;
 
   @override
   int get hashCode => Object.hash(
@@ -172,6 +197,7 @@ class CompressionOptions {
         minQuality,
         autoTarget,
         readerOptimize,
+        comicBrowseOptimize,
       );
 }
 
@@ -196,7 +222,15 @@ class ArchiveSummary {
     required this.otherFileCount,
     required this.otherBytes,
     required this.fileSize,
+    this.detectedContent = ArchiveContentKind.unknown,
+    this.detectionReason = '',
   });
+
+  /// 自动识别的内容类型（扫描时根据文件名、目录结构与抽样尺寸判断）。
+  final ArchiveContentKind detectedContent;
+
+  /// 自动识别的简要原因，用于界面提示与日志。
+  final String detectionReason;
 
   /// 可压缩的图片张数（jpg/png/webp/bmp/tiff，不含 gif）。
   final int imageCount;
@@ -228,6 +262,7 @@ class ImageResult {
     this.quality,
     this.skipped = false,
     this.error,
+    this.errorStack,
     this.corrupt = false,
   }) : outputName = outputName ?? name;
 
@@ -259,6 +294,9 @@ class ImageResult {
 
   /// 压缩失败的原因；成功时为 null。失败时该图原样保留在压缩包里。
   final String? error;
+
+  /// 失败时的原始异常类型、消息与堆栈文本（供运行日志溯源）；成功时为 null。
+  final String? errorStack;
 
   /// 原图数据本身损坏（CRC 校验失败），区别于编码或尺寸不达标导致的压缩失败。
   final bool corrupt;

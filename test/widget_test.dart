@@ -1,11 +1,17 @@
+import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zip_squeezer/core/app_info.dart';
 import 'package:zip_squeezer/app.dart';
+import 'package:zip_squeezer/core/app_log.dart';
 import 'package:zip_squeezer/core/models.dart';
 import 'package:zip_squeezer/state/app_controller.dart';
 import 'package:zip_squeezer/theme/app_theme.dart';
+import 'package:zip_squeezer/ui/widgets/desktop.dart';
 
 void main() {
   test('主题正文使用中文无衬线回退字体', () {
@@ -68,6 +74,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.targetBytes, 3 * 1024 * 1024);
     expect(controller.autoTarget, isFalse);
+    await tester.scrollUntilVisible(find.text('生效范围'), 120);
+    await tester.pumpAndSettle();
     expect(find.text('生效范围'), findsOneWidget);
 
     // 再切回自动
@@ -210,6 +218,87 @@ void main() {
     expect(find.text('动态取色（Material You）'), findsOneWidget);
     expect(find.text('默认压缩选项'), findsOneWidget);
     expect(find.text('怎么选'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('电脑端主题收紧圆角与按钮尺寸，手机端保持原样', () {
+    final desktop = buildLightTheme(null, desktop: true);
+    final mobile = buildLightTheme(null);
+
+    expect(isDesktopTargetPlatform(TargetPlatform.windows), isTrue);
+    expect(isDesktopTargetPlatform(TargetPlatform.macOS), isTrue);
+    expect(isDesktopTargetPlatform(TargetPlatform.linux), isTrue);
+    expect(isDesktopTargetPlatform(TargetPlatform.android), isFalse);
+
+    expect(desktop.visualDensity, VisualDensity.compact);
+    expect(desktop.appBarTheme.toolbarHeight, 52);
+    expect(desktop.filledButtonTheme.style?.minimumSize?.resolve({}),
+        const Size(96, 42));
+    expect(desktop.outlinedButtonTheme.style?.minimumSize?.resolve({}),
+        const Size(96, 40));
+    // 手机端仍是大胶囊 / 整行按钮。
+    expect(mobile.filledButtonTheme.style?.minimumSize?.resolve({}),
+        const Size(double.infinity, 54));
+    expect(mobile.outlinedButtonTheme.style?.minimumSize?.resolve({}),
+        const Size(double.infinity, 50));
+
+    final desktopCard = desktop.cardTheme.shape as RoundedRectangleBorder;
+    final mobileCard = mobile.cardTheme.shape as RoundedRectangleBorder;
+    expect(desktopCard.borderRadius, BorderRadius.circular(12));
+    expect(mobileCard.borderRadius, BorderRadius.circular(AppRadius.lg));
+  });
+
+  test('电脑端滚动行为禁用鼠标拖拽，滚轮与触控板不受影响', () {
+    const behavior = DesktopScrollBehavior();
+    expect(behavior.dragDevices.contains(PointerDeviceKind.mouse), isFalse);
+    expect(behavior.dragDevices.contains(PointerDeviceKind.touch), isFalse);
+    expect(behavior.dragDevices.contains(PointerDeviceKind.trackpad), isTrue);
+  });
+
+  testWidgets('电脑 1440×900：设置页有日志入口，可打开运行日志追溯错误', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.physicalSize = const Size(2880, 1800);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+
+    final temp = Directory.systemTemp.createTempSync('yatu_widget_log_');
+    addTearDown(() {
+      AppLog.clear();
+      try {
+        temp.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    await AppLog.init(directory: temp);
+    AppLog.error(
+      '压缩',
+      '测试错误记录',
+      error: StateError('坏包'),
+      data: const {'输入': 'bad.zip'},
+    );
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final controller = AppController(prefs)..loadSettings();
+
+    await tester.pumpWidget(ZipSqueezerApp(controller: controller));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('运行日志'), findsOneWidget);
+    expect(find.text('查看运行日志'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('查看运行日志'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看运行日志'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('运行日志'), findsOneWidget);
+    final logWidget =
+        tester.widget<SelectableText>(find.byKey(const Key('log_text')));
+    expect(logWidget.data, contains('测试错误记录'));
+    expect(logWidget.data, contains('StateError: Bad state: 坏包'));
+    expect(logWidget.data, contains('信息: 输入=bad.zip'));
     expect(tester.takeException(), isNull);
   });
 }

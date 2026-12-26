@@ -10,6 +10,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'content_detector.dart';
 import 'formats.dart';
 import 'models.dart';
 import 'target_compressor.dart';
@@ -57,9 +58,13 @@ ArchiveSummary scanArchive(String path) {
     var imageBytes = 0;
     var otherCount = 0;
     var otherBytes = 0;
+    final imageEntries = <ZipEntryInfo>[];
+    final entryNames = <String>[];
     for (final entry in reader.entries) {
       if (!entry.isFile) continue;
+      entryNames.add(entry.name);
       if (isCompressibleImageName(entry.name)) {
+        imageEntries.add(entry);
         imageCount++;
         imageBytes += entry.uncompressedSize;
       } else {
@@ -67,12 +72,44 @@ ArchiveSummary scanArchive(String path) {
         otherBytes += entry.uncompressedSize;
       }
     }
+    var detection = ContentDetector.detect(
+      archiveName: baseNameOf(path),
+      entryNames: entryNames,
+      imageCount: imageCount,
+      totalImageBytes: imageBytes,
+    );
+    // 文件名和目录结构看不出来时，抽前 3 张图片的文件头看宽高：
+    // 漫画多为统一竖页，图集多为高分辨率或横竖混排。只读文件头，不解码像素。
+    if (detection.kind == ArchiveContentKind.unknown &&
+        imageEntries.isNotEmpty) {
+      final sampleDimensions = <(int, int)?>[];
+      for (final entry in imageEntries.take(3)) {
+        try {
+          final bytes = reader.readEntry(
+            entry,
+            maxUncompressedBytes: kMaxImageEntryBytes,
+          );
+          sampleDimensions.add(TargetCompressor.readImageDimensions(bytes));
+        } catch (_) {
+          sampleDimensions.add(null);
+        }
+      }
+      detection = ContentDetector.detect(
+        archiveName: baseNameOf(path),
+        entryNames: entryNames,
+        imageCount: imageCount,
+        totalImageBytes: imageBytes,
+        sampleDimensions: sampleDimensions,
+      );
+    }
     return ArchiveSummary(
       imageCount: imageCount,
       totalImageBytes: imageBytes,
       otherFileCount: otherCount,
       otherBytes: otherBytes,
       fileSize: reader.fileSize,
+      detectedContent: detection.kind,
+      detectionReason: detection.reason,
     );
   } finally {
     reader.close();
@@ -332,7 +369,7 @@ Future<ArchiveResult> processArchive(
         Uint8List original;
         try {
           original = reader.readEntry(entry, maxUncompressedBytes: kMaxImageEntryBytes);
-        } on ArchiveFormatException catch (e) {
+        } on ArchiveFormatException catch (e, st) {
           // 这一张读不出来（数据损坏、超限、压缩方式不支持）：原样搬运并记下原因。
           copyOther(entry);
           results.add(ImageResult(
@@ -341,6 +378,7 @@ Future<ArchiveResult> processArchive(
             compressedBytes: entry.uncompressedSize,
             outputFormat: extensionOf(entry.name).replaceFirst('.', ''),
             error: e.message,
+            errorStack: '${e.runtimeType}: ${e.message}\n$st',
             corrupt: _looksCorrupt(e.message),
           ));
           usedNames.add(safe.name.toLowerCase());
@@ -377,7 +415,7 @@ Future<ArchiveResult> processArchive(
             quality: compressed.quality,
             skipped: compressed.passthrough,
           ));
-        } catch (e) {
+        } catch (e, st) {
           // 单张失败不影响整个包：保留原图，把原因记下来。
           copyOther(entry);
           results.add(ImageResult(
@@ -386,6 +424,7 @@ Future<ArchiveResult> processArchive(
             compressedBytes: original.length,
             outputFormat: extensionOf(entry.name).replaceFirst('.', ''),
             error: _describeImageError(e),
+            errorStack: '${e.runtimeType}: $e\n$st',
           ));
           usedNames.add(safe.name.toLowerCase());
         }

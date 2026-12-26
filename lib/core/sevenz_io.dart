@@ -12,6 +12,7 @@ import 'dart:typed_data';
 import 'package:koni_archive_core/io.dart' as kcore;
 import 'package:koni_sevenz/koni_sevenz.dart' as k7z;
 
+import 'content_detector.dart';
 import 'formats.dart';
 import 'models.dart';
 import 'zip_io.dart'
@@ -94,8 +95,10 @@ Future<ArchiveSummary> scanSevenZip(String path) async {
     var imageBytes = 0;
     var otherCount = 0;
     var otherBytes = 0;
+    final entryNames = <String>[];
     for (final e in reader.entries) {
       if (e.type != kcore.ArchiveEntryType.file) continue;
+      entryNames.add(e.path);
       if (isCompressibleImageName(e.path)) {
         imageCount++;
         imageBytes += e.uncompressedSize;
@@ -104,12 +107,22 @@ Future<ArchiveSummary> scanSevenZip(String path) async {
         otherBytes += e.uncompressedSize;
       }
     }
+    // 7z 不额外解压抽样图片，只用文件名/目录结构/单页体积做识别；
+    // 线索不足时保持未知，由界面沿用用户当前预设。
+    final detection = ContentDetector.detect(
+      archiveName: baseNameOf(path),
+      entryNames: entryNames,
+      imageCount: imageCount,
+      totalImageBytes: imageBytes,
+    );
     return ArchiveSummary(
       imageCount: imageCount,
       totalImageBytes: imageBytes,
       otherFileCount: otherCount,
       otherBytes: otherBytes,
       fileSize: src.length,
+      detectedContent: detection.kind,
+      detectionReason: detection.reason,
     );
   } catch (e) {
     throw _friendly(e);

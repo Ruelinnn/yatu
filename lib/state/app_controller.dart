@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/app_log.dart';
 import '../core/archive_processor.dart';
 import '../core/formats.dart';
 import '../core/models.dart';
@@ -79,6 +80,13 @@ class SelectedArchive {
   String? error;
 
   bool get ready => summary != null && error == null;
+
+  /// 自动识别出的内容类型（未扫描时为未知）。
+  ArchiveContentKind get detectedContent =>
+      summary?.detectedContent ?? ArchiveContentKind.unknown;
+
+  /// 自动识别原因（用于界面和日志）。
+  String get detectionReason => summary?.detectionReason ?? '';
 }
 
 class AppController extends ChangeNotifier {
@@ -184,6 +192,81 @@ class AppController extends ChangeNotifier {
         autoTarget: _autoTarget,
         readerOptimize: _readerOptimize,
       );
+
+  /// 按这个压缩包的实际内容解析最终生效的选项：
+  /// - 用户显式选了「普通漫画」：始终按漫画浏览优化处理；
+  /// - 用户选了「普通照片」或「通用」，但扫描识别出它是漫画：自动改用漫画预设，
+  ///   并开启漫画浏览优化（基线 4:2:0、长边 1600），不会把旧 4:4:4 漫画原样直通；
+  /// - 已开启「阅读优化」时保持原样（本身就是统一 4:2:0 的浏览优化）；
+  /// - 识别为照片或未知时，完全保留用户当前设置。
+  CompressionOptions effectiveOptionsFor(SelectedArchive item) {
+    final base = options;
+    if (base.readerOptimize) return base;
+    if (base.preset == ContentPreset.comic) {
+      return base.copyWith(comicBrowseOptimize: true);
+    }
+    if (item.detectedContent == ArchiveContentKind.comic) {
+      return base.copyWith(
+        preset: ContentPreset.comic,
+        comicBrowseOptimize: true,
+      );
+    }
+    return base;
+  }
+
+  /// 运行日志里的设置快照。
+  Map<String, Object?> _logOptions({SelectedArchive? item}) {
+    final effective = item == null ? null : effectiveOptionsFor(item);
+    final preset = effective?.preset ?? _contentPreset;
+    final kind = item?.detectedContent;
+    return <String, Object?>{
+      '模式': effective?.readerOptimize == true
+          ? '阅读优化'
+          : (_autoTarget ? '自动' : '指定大小'),
+      '目标字节': _targetBytes,
+      '生效范围': _sizeMode.name,
+      '内容类型': preset.name,
+      if (effective != null && effective.comicBrowseOptimize) '漫画浏览优化': true,
+      if (kind != null)
+        '自动识别': switch (kind) {
+          ArchiveContentKind.comic => '漫画（${item!.detectionReason}）',
+          ArchiveContentKind.photo => '照片集（${item!.detectionReason}）',
+          ArchiveContentKind.unknown => '未确定（${item!.detectionReason}）',
+        },
+      '输出格式': _format.name,
+      '保留EXIF': _keepExif,
+      '最大长边': _maxLongEdge ?? '自动',
+      '压缩包格式': _outputArchive.name,
+      '输出到原文件夹': _outputSameFolder,
+    };
+  }
+
+  /// 记录单个压缩包失败：输入、输出、当前设置、原因、异常对象和堆栈。
+  void _logJobFailure(
+    SelectedArchive item,
+    String reason, {
+    Object? error,
+    StackTrace? stackTrace,
+    String? zipSource,
+    String? outputPath,
+    String? phase,
+  }) {
+    AppLog.error(
+      '压缩',
+      phase ?? '压缩包处理失败：${item.name}',
+      error: error,
+      stackTrace: stackTrace,
+      data: {
+        '输入': item.path,
+        if (zipSource != null && zipSource != item.path) '临时zip': zipSource,
+        '输出': ?outputPath,
+        '文件大小': item.size,
+        '是否7z': item.is7z,
+        '原因': reason,
+        ..._logOptions(item: item),
+      },
+    );
+  }
 
   void setAutoTarget(bool enabled) {
     if (_autoTarget == enabled && !_readerOptimize) return;
@@ -335,6 +418,11 @@ class AppController extends ChangeNotifier {
       final verifyError = _verifyOutputBeforeDelete(r);
       if (verifyError != null) {
         _deleteErrors.add('${baseNameOf(r.sourcePath)}：$verifyError，已保留原文件');
+        AppLog.warn('压缩', '删除原压缩包前校验未通过，已保留原文件', data: {
+          '原文件': r.sourcePath,
+          '输出': r.outputPath,
+          '原因': verifyError,
+        });
         continue;
       }
       var ok = false;
@@ -356,13 +444,23 @@ class AppController extends ChangeNotifier {
             f.deleteSync();
             ok = true;
           }
-        } catch (_) {
+        } catch (e, st) {
           ok = false;
+          AppLog.warn('压缩', '删除原压缩包失败', error: e, stackTrace: st, data: {
+            '原文件': r.sourcePath,
+            '输出': r.outputPath,
+          });
         }
       }
       if (ok) {
         _deletedOriginals.add(r.sourcePath);
         deleted++;
+        AppLog.info('压缩', '已删除原压缩包', data: {'原文件': r.sourcePath});
+      } else {
+        AppLog.warn('压缩', '原压缩包未被删除', data: {
+          '原文件': r.sourcePath,
+          '平台': Platform.operatingSystem,
+        });
       }
     }
     notifyListeners();
@@ -393,7 +491,11 @@ class AppController extends ChangeNotifier {
         return '输出压缩包有 ${verify.unverifiedNames.length} 个条目无法校验完整性';
       }
       return null;
-    } catch (e) {
+    } catch (e, st) {
+      AppLog.warn('压缩', '删除前校验输出压缩包出错', error: e, stackTrace: st, data: {
+        '输出': r.outputPath,
+        '原文件': r.sourcePath,
+      });
       return '输出校验出错（$e）';
     }
   }
@@ -545,7 +647,9 @@ class AppController extends ChangeNotifier {
         if (size == 0) {
           try {
             size = await File(doc.path).length();
-          } catch (_) {
+          } catch (e, st) {
+            AppLog.warn('选择文件', '读取压缩包大小失败，已跳过：${doc.name}',
+                error: e, stackTrace: st, data: {'路径': doc.path});
             continue;
           }
         }
@@ -555,6 +659,11 @@ class AppController extends ChangeNotifier {
           size: size,
           docUri: doc.uri,
         ));
+        AppLog.info('选择文件', '已加入压缩包：${doc.name}', data: {
+          '路径': doc.path,
+          '大小': size,
+          '文档URI': doc.uri,
+        });
         added++;
       }
       final extra = <String>[
@@ -570,8 +679,9 @@ class AppController extends ChangeNotifier {
           type: FileType.custom,
           allowedExtensions: kPickableArchiveExtensions,
         );
-      } catch (e) {
+      } catch (e, st) {
         _errorMessage = '无法打开文件选择器，请重试';
+        AppLog.error('选择文件', '无法打开文件选择器', error: e, stackTrace: st);
         notifyListeners();
         return;
       }
@@ -590,11 +700,17 @@ class AppController extends ChangeNotifier {
         if (size == 0) {
           try {
             size = await File(path).length();
-          } catch (_) {
+          } catch (e, st) {
+            AppLog.warn('选择文件', '读取压缩包大小失败，已跳过：${file.name}',
+                error: e, stackTrace: st, data: {'路径': path});
             continue;
           }
         }
         _selected.add(SelectedArchive(path: path, name: file.name, size: size));
+        AppLog.info('选择文件', '已加入压缩包：${file.name}', data: {
+          '路径': path,
+          '大小': size,
+        });
         added++;
       }
       _pickNotice = skippedNames.isEmpty ? null : skippedNames.join('；');
@@ -624,11 +740,29 @@ class AppController extends ChangeNotifier {
             ? await TaskRunner.scanSevenZip(item.path)
             : await TaskRunner.scan(item.path);
         item.summary = summary;
+        if (summary.detectedContent == ArchiveContentKind.comic) {
+          AppLog.info(
+            '识别',
+            '自动识别为漫画：${item.name}（${summary.detectionReason}）',
+            data: {'路径': item.path, '图片数': summary.imageCount},
+          );
+        }
         if (!summary.hasImages) {
           item.error = '压缩包里没有可压缩的图片（支持 jpg / png / webp / bmp / tiff）';
+          AppLog.warn('扫描', '压缩包里没有可压缩的图片：${item.name}', data: {
+            '路径': item.path,
+            '文件大小': item.size,
+            '是否7z': item.is7z,
+          });
         }
-      } catch (e) {
+      } catch (e, st) {
         item.error = e is ArchiveFormatException ? e.message : '无法读取压缩包：$e';
+        AppLog.error('扫描', '读取压缩包失败：${item.name}', error: e, stackTrace: st, data: {
+          '路径': item.path,
+          '文件大小': item.size,
+          '是否7z': item.is7z,
+          '提示': item.error,
+        });
       }
       notifyListeners();
     }
@@ -668,12 +802,27 @@ class AppController extends ChangeNotifier {
     try {
       outDir = await _outputDirectory();
       await outDir.create(recursive: true);
-    } catch (e) {
+    } catch (e, st) {
       _status = TaskStatus.error;
       _errorMessage = friendlyFileError(e, fallback: '无法创建输出目录，请检查存储权限和剩余空间');
+      AppLog.error(
+        '压缩',
+        '无法创建输出目录',
+        error: e,
+        stackTrace: st,
+        data: {..._logOptions()},
+      );
       notifyListeners();
       return;
     }
+    AppLog.info('压缩', '开始批量压缩', data: {
+      '压缩包数量': jobs.length,
+      '输出目录': outDir.path,
+      '压缩包': jobs
+          .map((s) => '${s.name}（${s.size} 字节，${s.summary?.imageCount ?? 0} 张图）')
+          .join('；'),
+      ..._logOptions(),
+    });
 
     for (var i = 0; i < jobs.length; i++) {
       if (_cancelRequested) break;
@@ -690,14 +839,27 @@ class AppController extends ChangeNotifier {
         zipSource = await _ensureZipSource(item);
       } on TaskCancelledException {
         _cancelRequested = true;
+        AppLog.info('压缩', '用户取消（7z 解压阶段）：${item.name}', data: {'输入': item.path});
         break;
-      } on ArchiveFormatException catch (e) {
+      } on TaskFailureException catch (e, st) {
         _jobErrors.add('${item.name}：${e.message}');
+        _logJobFailure(item, e.message,
+            error: e.detail ?? e,
+            stackTrace: e.remoteStack ?? st,
+            phase: '7z 解压失败：${item.name}');
         notifyListeners();
         continue;
-      } catch (e) {
-        _jobErrors.add(
-            '${item.name}：${friendlyFileError(e, fallback: '解压 7z 失败，文件可能已损坏')}');
+      } on ArchiveFormatException catch (e, st) {
+        _jobErrors.add('${item.name}：${e.message}');
+        _logJobFailure(item, e.message,
+            error: e, stackTrace: st, phase: '7z 解压失败：${item.name}');
+        notifyListeners();
+        continue;
+      } catch (e, st) {
+        final msg = friendlyFileError(e, fallback: '解压 7z 失败，文件可能已损坏');
+        _jobErrors.add('${item.name}：$msg');
+        _logJobFailure(item, msg,
+            error: e, stackTrace: st, phase: '7z 解压失败：${item.name}');
         notifyListeners();
         continue;
       }
@@ -717,11 +879,21 @@ class AppController extends ChangeNotifier {
       } else {
         outPath = await _uniqueOutputPath(outDir, '${base}_compressed$ext');
       }
+      final itemOptions = effectiveOptionsFor(item);
       final job = ArchiveJob(
         sourcePath: zipSource,
         outputPath: outPath,
-        options: options,
+        options: itemOptions,
       );
+
+      AppLog.info('压缩', '开始处理压缩包：${item.name}', data: {
+        '输入': item.path,
+        '压缩源': zipSource,
+        '输出': outPath,
+        '进度': '第 ${i + 1}/${jobs.length} 个',
+        '文件大小': item.size,
+        ..._logOptions(item: item),
+      });
 
       try {
         final handle = TaskRunner.run(
@@ -751,18 +923,77 @@ class AppController extends ChangeNotifier {
           if (saved != null) result = result.copyWithSavedTo(saved);
         }
         _results.add(result);
+        for (final img in result.images.where((i) => !i.ok)) {
+          final stack = img.errorStack;
+          AppLog.error(
+            '压缩',
+            '图片未能压缩，已原样保留：${item.name} / ${img.name}',
+            error: img.error,
+            stackTrace: (stack == null || stack.trim().isEmpty)
+                ? null
+                : StackTrace.fromString(stack),
+            data: {
+              '输入': item.path,
+              '输出': outPath,
+              '条目': img.name,
+              '原大小': img.originalBytes,
+              '损坏(CRC)': img.corrupt,
+            },
+          );
+        }
+        AppLog.info('压缩', '压缩包处理完成：${item.name}', data: {
+          '输入': item.path,
+          '输出': result.outputPath,
+          '原大小': result.originalSize,
+          '输出大小': result.outputSize,
+          '图片数': result.images.length,
+          '失败图片数': result.failedCount,
+          '损坏图片数': result.corruptCount,
+          '达到目标': result.reachedTarget,
+          '耗时毫秒': result.elapsedMs,
+        });
         _overallFraction = (i + 1) / jobs.length;
       } on TaskCancelledException {
         _cancelRequested = true;
+        AppLog.info('压缩', '用户取消：${item.name}', data: {
+          '输入': item.path,
+          '输出': outPath,
+        });
         break;
-      } on ArchiveFormatException catch (e) {
+      } on TaskFailureException catch (e, st) {
         _jobErrors.add('${item.name}：${e.message}');
-      } catch (e) {
+        _logJobFailure(
+          item,
+          e.message,
+          error: e.detail ?? e,
+          stackTrace: e.remoteStack ?? st,
+          zipSource: zipSource,
+          outputPath: outPath,
+        );
+      } on ArchiveFormatException catch (e, st) {
+        _jobErrors.add('${item.name}：${e.message}');
+        _logJobFailure(
+          item,
+          e.message,
+          error: e,
+          stackTrace: st,
+          zipSource: zipSource,
+          outputPath: outPath,
+        );
+      } catch (e, st) {
         final msg = e is OutputReplaceException
             ? e.message
             : friendlyFileError(
                 e, fallback: '压缩失败，请确认存储空间充足且输出文件未被其他程序占用');
         _jobErrors.add('${item.name}：$msg');
+        _logJobFailure(
+          item,
+          msg,
+          error: e,
+          stackTrace: st,
+          zipSource: zipSource,
+          outputPath: outPath,
+        );
       }
       notifyListeners();
     }
@@ -780,12 +1011,23 @@ class AppController extends ChangeNotifier {
       _status = TaskStatus.error;
       _errorMessage = _jobErrors.isNotEmpty ? _jobErrors.first : '没有完成任何压缩包';
     }
+    AppLog.info('压缩', '批量压缩结束', data: {
+      '状态': _status.name,
+      '成功压缩包数': _results.length,
+      '失败压缩包数': _jobErrors.length,
+      '已请求取消': _cancelRequested,
+      if (_errorMessage != null) '错误': _errorMessage,
+    });
     notifyListeners();
   }
 
   /// 出错后重试：保留已选压缩包，重新开始这一批。
   Future<void> retry() {
     if (_status == TaskStatus.running) return Future.value();
+    AppLog.info('操作', '用户点击重试压缩', data: {
+      '上次状态': _status.name,
+      '压缩包数': _selected.where((s) => s.ready).length,
+    });
     _resetTaskState();
     notifyListeners();
     return start();
@@ -798,6 +1040,10 @@ class AppController extends ChangeNotifier {
     _cancelRequested = true;
     _handle?.cancel();
     _convertHandle?.cancel();
+    AppLog.info('操作', '用户请求取消压缩', data: {
+      '当前压缩包': _currentJobName ?? '',
+      '进度': '${(_currentJobIndex + 1)}/$_jobCount',
+    });
     notifyListeners();
   }
 
@@ -976,22 +1222,62 @@ class AppController extends ChangeNotifier {
     final targets = only == null ? _results : [only];
     final files = targets.map((r) => XFile(r.outputPath)).toList();
     if (files.isEmpty) return;
-    await SharePlus.instance.share(
-      ShareParams(files: files, subject: '压图 · 压缩结果'),
-    );
+    AppLog.info('分享', '调用系统分享', data: {
+      '文件数': files.length,
+      '文件': files.map((f) => f.path).join('；'),
+    });
+    try {
+      await SharePlus.instance.share(
+        ShareParams(files: files, subject: '压图 · 压缩结果'),
+      );
+    } catch (e, st) {
+      AppLog.error('分享', '系统分享失败', error: e, stackTrace: st, data: {
+        '文件': files.map((f) => f.path).join('；'),
+      });
+      rethrow;
+    }
   }
 
   /// 压缩前预览：抽样这个压缩包里的几张图，按当前设置真实试压一遍，
   /// 返回原图 / 试压结果的临时文件路径和整包预估大小。
   Future<PreviewReport> buildCompressionPreview(SelectedArchive item) async {
-    final zipSource = await _ensureZipSource(item);
-    final tmp = await getTemporaryDirectory();
-    final dir = p.join(tmp.path, 'preview_cache');
-    return TaskRunner.previewCompression(PreviewRequest(
-      sourcePath: zipSource,
-      options: options,
-      tempDir: dir,
-    ));
+    AppLog.info('预览', '生成压缩前预览：${item.name}', data: {
+      '输入': item.path,
+      '文件大小': item.size,
+      '是否7z': item.is7z,
+      ..._logOptions(item: item),
+    });
+    try {
+      final zipSource = await _ensureZipSource(item);
+      final tmp = await getTemporaryDirectory();
+      final dir = p.join(tmp.path, 'preview_cache');
+      return await TaskRunner.previewCompression(PreviewRequest(
+        sourcePath: zipSource,
+        options: effectiveOptionsFor(item),
+        tempDir: dir,
+      ));
+    } on TaskFailureException catch (e, st) {
+      AppLog.error('预览', '生成压缩前预览失败：${item.name}',
+          error: e.detail ?? e,
+          stackTrace: e.remoteStack ?? st,
+          data: {
+            '输入': item.path,
+            '原因': e.message,
+            ..._logOptions(item: item),
+          });
+      rethrow;
+    } catch (e, st) {
+      AppLog.error('预览', '生成压缩前预览失败：${item.name}',
+          error: e,
+          stackTrace: st,
+          data: {
+            '输入': item.path,
+            '文件大小': item.size,
+            '是否7z': item.is7z,
+            ..._logOptions(item: item),
+          });
+      rethrow;
+    }
   }
 
   /// 删掉压缩前预览留下的临时图片（离开预览页时调用）。
@@ -1004,12 +1290,25 @@ class AppController extends ChangeNotifier {
   }
 
   /// 读取某张图片压缩前、后的原始字节（在后台 Isolate 中解压 zip）。
-  Future<Uint8ListPair> loadPreview(ArchiveResult result, ImageResult image) {
-    return TaskRunner.readEntries(
-      result.readPath,
-      image.name,
-      compressedArchivePath: result.outputPath,
-      compressedEntryName: image.outputName,
-    );
+  Future<Uint8ListPair> loadPreview(ArchiveResult result, ImageResult image) async {
+    try {
+      return await TaskRunner.readEntries(
+        result.readPath,
+        image.name,
+        compressedArchivePath: result.outputPath,
+        compressedEntryName: image.outputName,
+      );
+    } catch (e, st) {
+      AppLog.error('预览', '读取预览图片失败：${image.name}',
+          error: e,
+          stackTrace: st,
+          data: {
+            '源压缩包': result.readPath,
+            '输出压缩包': result.outputPath,
+            '原条目': image.name,
+            '输出条目': image.outputName,
+          });
+      rethrow;
+    }
   }
 }
