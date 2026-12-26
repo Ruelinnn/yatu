@@ -44,6 +44,29 @@ void main() {
     expect(archive.files.first.content, data);
   });
 
+  test('ZipReader 读取超过 1MB 的 stored 条目不会丢前段数据', () {
+    // 回归：stored 分支曾复用 1MB 缓冲且 BytesBuilder(copy: false) 只存视图，
+    // 导致大于 1MB 的原样图片读回来变成重复的最后一块，图片解码全部失败。
+    final path = '${tempDir.path}/big_stored.zip';
+    final payload = Uint8List.fromList(
+      List.generate(2 * 1024 * 1024 + 54321, (i) => (i * 31 + i ~/ 4096) % 251),
+    );
+    final writer = ZipWriter.create(path);
+    writer.addStored('pic/0001.jpg', payload, modTime: 1, modDate: 2);
+    writer.finish();
+
+    final reader = ZipReader.open(path);
+    final read = reader.readEntry(
+      reader.entries.single,
+      maxUncompressedBytes: kMaxImageEntryBytes,
+    );
+    expect(read.length, payload.length);
+    expect(read.sublist(0, 1024), payload.sublist(0, 1024));
+    expect(read.sublist(read.length - 1024), payload.sublist(payload.length - 1024));
+    expect(read, payload);
+    reader.close();
+  });
+
   test('archive 包生成的 deflate 包能被 ZipReader 读出并原样搬运', () {
     final src = Archive();
     final payload = Uint8List.fromList(List.generate(5000, (i) => (i * 7) % 256));

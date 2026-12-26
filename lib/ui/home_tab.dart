@@ -98,19 +98,26 @@ class HomeTab extends StatelessWidget {
                     const SizedBox(height: 20),
                     _AdvancedPanel(controller: controller),
                     const SizedBox(height: 24),
-                    FilledButton.icon(
-                      onPressed: controller.canStart && !running
-                          ? () => _openTask(context)
-                          : null,
-                      icon: const Icon(Icons.bolt_rounded),
-                      label: Text(
-                        controller.readyCount > 1
-                            ? '开始压缩（${controller.readyCount} 个压缩包）'
-                            : '开始压缩',
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: SizedBox(
+                        width: 260,
+                        child: FilledButton.icon(
+                          onPressed: controller.canStart && !running
+                              ? () => _openTask(context)
+                              : null,
+                          icon: const Icon(Icons.bolt_rounded),
+                          label: Text(
+                            controller.readyCount > 1
+                                ? '开始压缩（${controller.readyCount} 个压缩包）'
+                                : '开始压缩',
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Center(
+                    Align(
+                      alignment: Alignment.centerLeft,
                       child: Text(
                         '文件只在本机处理，不上传网络',
                         style: theme.textTheme.bodySmall?.copyWith(
@@ -395,13 +402,20 @@ class _ArchivePickerState extends State<_ArchivePicker> {
           ),
         Row(
           children: [
-            Expanded(
-              child: OutlinedButton.icon(
+            if (MediaQuery.sizeOf(context).width >= kTwoColumnBreakpoint)
+              OutlinedButton.icon(
                 onPressed: controller.scanning ? null : controller.pickArchives,
                 icon: const Icon(Icons.add_rounded),
                 label: const Text('继续添加'),
+              )
+            else
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: controller.scanning ? null : controller.pickArchives,
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('继续添加'),
+                ),
               ),
-            ),
             if (controller.scanning) ...[
               const SizedBox(width: 12),
               const SizedBox(
@@ -422,24 +436,27 @@ class _ArchivePickerState extends State<_ArchivePicker> {
     AppController controller,
     ColorScheme scheme,
   ) {
+    final desktop = isDesktopPlatform(context);
+    final radius = desktop ? 12.0 : 28.0;
     return Material(
       color: scheme.primaryContainer,
-      borderRadius: BorderRadius.circular(28),
+      borderRadius: BorderRadius.circular(radius),
       child: InkWell(
-        borderRadius: BorderRadius.circular(28),
+        borderRadius: BorderRadius.circular(radius),
         onTap: controller.pickArchives,
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: EdgeInsets.all(desktop ? 16 : 20),
           child: Row(
             children: [
               Container(
-                width: 56,
-                height: 56,
+                width: desktop ? 44 : 56,
+                height: desktop ? 44 : 56,
                 decoration: BoxDecoration(
                   color: scheme.primary,
                   shape: BoxShape.circle,
                 ),
-                child: Icon(Icons.add_rounded, color: scheme.onPrimary, size: 30),
+                child: Icon(Icons.add_rounded,
+                    color: scheme.onPrimary, size: desktop ? 24 : 30),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -484,11 +501,12 @@ class _PickNotice extends StatelessWidget {
     final notice = controller.pickNotice;
     if (notice == null) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
+    final desktop = isDesktopPlatform(context);
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Material(
         color: scheme.errorContainer,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(desktop ? 10 : 18),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
           child: Row(
@@ -548,6 +566,7 @@ class _SelectedTile extends StatelessWidget {
     } else {
       subtitle =
           '${formatBytes(item.size)} · ${summary.imageCount} 张图片（原图共 ${formatBytes(summary.totalImageBytes)}）'
+          '${item.detectedContent == ArchiveContentKind.comic ? ' · 自动识别为漫画' : ''}'
           '${item.is7z ? ' · 7z，压缩时自动转成 zip' : ''}';
     }
 

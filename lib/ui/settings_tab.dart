@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/app_info.dart';
+import '../core/app_log.dart';
 import '../core/formats.dart';
 import '../core/models.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
+import 'log_screen.dart';
 import 'widgets/choice_dialog.dart';
 import 'widgets/common.dart';
 import 'widgets/target_dialog.dart';
@@ -40,6 +42,11 @@ class SettingsTab extends StatelessWidget {
             label: '输出设置',
             card: _outputCard(context, theme),
           );
+          final logs = _section(
+            label: '运行日志',
+            caption: '出错时用来追溯时间、操作、路径和堆栈，只保存在本机',
+            card: _logsCard(context, theme),
+          );
           final advanced = _section(
             label: '高级选项',
             caption: '一般保持默认即可',
@@ -71,6 +78,8 @@ class SettingsTab extends StatelessWidget {
                                 appearance,
                                 const SizedBox(height: 28),
                                 outputSettings,
+                                const SizedBox(height: 28),
+                                logs,
                                 const SizedBox(height: 28),
                                 about,
                               ],
@@ -108,6 +117,8 @@ class SettingsTab extends StatelessWidget {
               compressOptions,
               const SizedBox(height: 24),
               outputSettings,
+              const SizedBox(height: 24),
+              logs,
               const SizedBox(height: 24),
               advanced,
               const SizedBox(height: 24),
@@ -424,6 +435,41 @@ class SettingsTab extends StatelessWidget {
             controller.setMaxLongEdge(value == 0 ? null : value);
           }
         },
+      ),
+    );
+  }
+
+  Widget _logsCard(BuildContext context, ThemeData theme) {
+    final scheme = theme.colorScheme;
+    return Card(
+      child: Column(
+        children: [
+          ListTile(
+            leading: Icon(Icons.receipt_long_outlined, color: scheme.onSurfaceVariant),
+            title: Text('查看运行日志', style: theme.textTheme.titleMedium),
+            subtitle: const Text('记录启动、选择文件、预览、压缩和异常的时间、输入/输出路径、错误信息与堆栈'),
+            trailing: Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const LogScreen()),
+            ),
+          ),
+          const Divider(indent: 16, endIndent: 16),
+          ListTile(
+            leading: Icon(Icons.folder_outlined, color: scheme.onSurfaceVariant),
+            title: Text('日志保存位置', style: theme.textTheme.titleMedium),
+            subtitle: Text(AppLog.logFilePath ?? '尚未初始化（仅保留本次运行的内存记录）'),
+            onTap: () async {
+              final ok = await AppLog.openLogFolder();
+              if (!ok && context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('当前平台打不开日志文件夹，可在「查看运行日志」里复制全部内容'),
+                  ),
+                );
+              }
+            },
+          ),
+        ],
       ),
     );
   }

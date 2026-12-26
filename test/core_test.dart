@@ -1016,7 +1016,7 @@ void main() {
     });
   });
 
-  group('漫画 4:4:4 编码复用', () {
+  group('漫画浏览优化（统一基线 4:2:0）', () {
     img.Image makeComic(int w, int h) {
       final im = img.Image(width: w, height: h);
       for (var y = 0; y < h; y++) {
@@ -1031,8 +1031,35 @@ void main() {
       return im;
     }
 
-    test('4:4:4 结果满足体积要求时只编码一次并直接复用', () {
-      final original = img.encodeJpg(makeComic(800, 600), quality: 95);
+    void expectBaseline420(Uint8List b, String label) {
+      var i = 2;
+      var sof0 = false;
+      var sof2 = false;
+      while (i + 4 <= b.length && b[i] == 0xFF) {
+        final m = b[i + 1];
+        if (m == 0xDA || m == 0xD9) break;
+        final len = (b[i + 2] << 8) | b[i + 3];
+        if (m == 0xC0) {
+          sof0 = true;
+          if (b[i + 9] == 3) {
+            expect(b[i + 11], 0x22, reason: '$label 应为 4:2:0（Y 采样）');
+            expect(b[i + 14], 0x11, reason: '$label 应为 4:2:0（Cb 采样）');
+            expect(b[i + 17], 0x11, reason: '$label 应为 4:2:0（Cr 采样）');
+          }
+        }
+        if (m == 0xC2) sof2 = true;
+        i += 2 + len;
+      }
+      expect(sof0, isTrue, reason: '$label 应为基线 SOF0');
+      expect(sof2, isFalse, reason: '$label 不应为渐进式');
+    }
+
+    test('普通漫画自动模式统一 4:2:0 基线编码，4:4:4 原图只编码一次', () {
+      final original = img.encodeJpg(
+        makeComic(800, 600),
+        quality: 95,
+        chroma: img.JpegChroma.yuv444,
+      );
       TargetCompressor.debugJpegEncodeCount = 0;
       final out = TargetCompressor.compressToTarget(
         original,
@@ -1041,27 +1068,96 @@ void main() {
           targetBytes: 1,
           autoTarget: true,
           preset: ContentPreset.comic,
+          comicBrowseOptimize: true,
         ),
       );
       expect(out.format, 'jpeg');
       expect(TargetCompressor.debugJpegEncodeCount, 1);
       expect(out.quality, kComicAutoQuality);
+      expectBaseline420(out.bytes, '漫画自动模式');
     });
 
-    test('4:4:4 超出原图体积时才降级为 4:2:0，编码两次', () {
-      // 低质量小体积原图：高质量 4:4:4 必然大于原图，触发 4:2:0 重编码。
-      final original = img.encodeJpg(makeComic(800, 600), quality: 10);
-      TargetCompressor.debugJpegEncodeCount = 0;
-      TargetCompressor.compressToTarget(
+    test('漫画浏览优化下，低质量 4:4:4 原图也不会原样直通', () {
+      final original = img.encodeJpg(
+        makeComic(800, 600),
+        quality: 10,
+        chroma: img.JpegChroma.yuv444,
+      );
+      final out = TargetCompressor.compressToTarget(
         original,
         name: 'comic.jpg',
         options: const CompressionOptions(
           targetBytes: 1,
           autoTarget: true,
           preset: ContentPreset.comic,
+          comicBrowseOptimize: true,
         ),
       );
-      expect(TargetCompressor.debugJpegEncodeCount, 2);
+      expect(out.passthrough, isFalse);
+      expect(out.format, 'jpeg');
+      expectBaseline420(out.bytes, '低质量 4:4:4 原图');
+    });
+
+    test('指定大小模式下，4:4:4 旧漫画页即使远小于目标也会重编码为 4:2:0', () {
+      final original = img.encodeJpg(
+        makeComic(800, 1120),
+        quality: 85,
+        chroma: img.JpegChroma.yuv444,
+      );
+      final out = TargetCompressor.compressToTarget(
+        original,
+        name: 'old_comic.jpg',
+        options: const CompressionOptions(
+          targetBytes: 5 * 1024 * 1024,
+          preset: ContentPreset.photo,
+          comicBrowseOptimize: true,
+        ),
+      );
+      expect(out.passthrough, isFalse);
+      expect(out.format, 'jpeg');
+      expect(out.quality, kComicAutoQuality);
+      expect(out.width, 800);
+      expect(out.height, 1120);
+      expectBaseline420(out.bytes, '指定大小模式旧漫画');
+    });
+
+    test('指定大小模式下，已符合标准的 4:2:0 JPEG 仍然原样复用', () {
+      final original = img.encodeJpg(
+        makeComic(800, 1120),
+        quality: 85,
+        chroma: img.JpegChroma.yuv420,
+      );
+      final out = TargetCompressor.compressToTarget(
+        original,
+        name: 'ready_comic.jpg',
+        options: const CompressionOptions(
+          targetBytes: 5 * 1024 * 1024,
+          preset: ContentPreset.photo,
+          comicBrowseOptimize: true,
+        ),
+      );
+      expect(out.passthrough, isTrue);
+      expect(out.bytes, original);
+    });
+
+    test('漫画浏览优化下超大页图在指定大小模式也会限制到长边 1600', () {
+      final original = img.encodeJpg(
+        makeComic(1200, 1800),
+        quality: 85,
+        chroma: img.JpegChroma.yuv420,
+      );
+      final out = TargetCompressor.compressToTarget(
+        original,
+        name: 'big_comic.jpg',
+        options: const CompressionOptions(
+          targetBytes: 5 * 1024 * 1024,
+          preset: ContentPreset.comic,
+          comicBrowseOptimize: true,
+        ),
+      );
+      expect(out.format, 'jpeg');
+      expect(math.max(out.width, out.height), 1600);
+      expectBaseline420(out.bytes, '超大漫画页');
     });
   });
 

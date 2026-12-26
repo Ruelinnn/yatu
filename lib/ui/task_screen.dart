@@ -3,10 +3,15 @@ import 'package:material_ui/material_ui.dart';
 import '../core/formats.dart';
 import '../core/models.dart';
 import '../state/app_controller.dart';
+import '../theme/app_theme.dart';
+import 'log_screen.dart';
 import 'preview_screen.dart';
 import 'widgets/common.dart';
+import 'widgets/desktop.dart';
 
 /// 压缩任务页：进行中显示进度，完成后显示结果与图片明细。
+///
+/// 电脑端使用桌面顶栏、线性进度条和正常宽度按钮；手机端保留原来的居中进度环与大按钮。
 class TaskScreen extends StatelessWidget {
   const TaskScreen({super.key, required this.controller});
 
@@ -19,6 +24,17 @@ class TaskScreen extends StatelessWidget {
       builder: (context, _) {
         final status = controller.status;
         final running = status == TaskStatus.running;
+        final desktop = isDesktopPlatform(context);
+        final body = switch (status) {
+          TaskStatus.running => desktop
+              ? _RunningDesktopView(controller: controller)
+              : _RunningView(controller: controller),
+          TaskStatus.done => _ResultView(controller: controller, desktop: desktop),
+          TaskStatus.error => _ErrorView(controller: controller, desktop: desktop),
+          TaskStatus.cancelled =>
+            _CancelledView(controller: controller, desktop: desktop),
+          TaskStatus.idle => const SizedBox.shrink(),
+        };
         return PopScope(
           canPop: !running,
           onPopInvokedWithResult: (didPop, result) {
@@ -29,17 +45,50 @@ class TaskScreen extends StatelessWidget {
             _confirmCancel(context);
           },
           child: Scaffold(
-            appBar: AppBar(
-              automaticallyImplyLeading: !running,
-              title: Text(_title(controller)),
-            ),
-            body: switch (status) {
-              TaskStatus.running => _RunningView(controller: controller),
-              TaskStatus.done => _ResultView(controller: controller),
-              TaskStatus.error => _ErrorView(controller: controller),
-              TaskStatus.cancelled => _CancelledView(controller: controller),
-              TaskStatus.idle => const SizedBox.shrink(),
-            },
+            appBar: desktop
+                ? null
+                : AppBar(
+                    automaticallyImplyLeading: !running,
+                    title: Text(_title(controller)),
+                  ),
+            body: desktop
+                ? Column(
+                    children: [
+                      DesktopPageBar(
+                        title: _title(controller),
+                        subtitle: status == TaskStatus.running
+                            ? (controller.currentJobName ?? '')
+                            : null,
+                        onBack: running
+                            ? null
+                            : () {
+                                controller.resetTask();
+                                Navigator.of(context).maybePop();
+                              },
+                        actions: [
+                          if (running)
+                            controller.cancelRequested
+                                ? const OutlinedButton(
+                                    onPressed: null,
+                                    child: Text('正在停止…'),
+                                  )
+                                : OutlinedButton.icon(
+                                    onPressed: controller.cancel,
+                                    icon: const Icon(Icons.close_rounded, size: 18),
+                                    label: const Text('取消压缩'),
+                                  ),
+                          if (status == TaskStatus.done && _hasIssues(controller))
+                            TextButton.icon(
+                              onPressed: () => _openLogs(context),
+                              icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                              label: const Text('查看日志'),
+                            ),
+                        ],
+                      ),
+                      Expanded(child: body),
+                    ],
+                  )
+                : body,
           ),
         );
       },
@@ -92,6 +141,163 @@ class TaskScreen extends StatelessWidget {
 }
 
 // ------------------------------------------------------------------ 进行中
+
+void _openLogs(BuildContext context) {
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(builder: (_) => const LogScreen()),
+  );
+}
+
+/// 电脑端进行中页面：百分比 + 横向进度条 + 任务详情卡片，不用手机的大进度环和整行大按钮。
+class _RunningDesktopView extends StatelessWidget {
+  const _RunningDesktopView({required this.controller});
+
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final progress = controller.progress;
+    final fraction = controller.overallFraction.clamp(0.0, 1.0);
+    final percent = (fraction * 100).round();
+    final multi = controller.jobCount > 1;
+    final stopping = controller.cancelRequested;
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 940),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(32, 36, 32, 36),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                multi ? '全部压缩包进度' : '总体进度',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    '$percent%',
+                    style: theme.textTheme.displaySmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(width: 18),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 9),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: fraction <= 0 ? null : fraction,
+                          minHeight: 8,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 26),
+              Card(
+                color: scheme.surfaceContainerLow,
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          if (multi) ...[
+                            InfoPill(
+                              '第 ${controller.currentJobIndex + 1} / ${controller.jobCount} 个压缩包',
+                              background: scheme.secondaryContainer,
+                              foreground: scheme.onSecondaryContainer,
+                            ),
+                            const SizedBox(width: 10),
+                          ],
+                          Expanded(
+                            child: Text(
+                              controller.currentJobName ?? '',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleLarge,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              progress?.stage ?? '准备中…',
+                              style: theme.textTheme.titleMedium,
+                            ),
+                          ),
+                          if (progress != null && progress.total > 0)
+                            Text(
+                              '${progress.finished} / ${progress.total} 张',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      LinearProgressIndicator(
+                        value: progress?.fraction,
+                        minHeight: 6,
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Icon(Icons.insert_drive_file_outlined,
+                              size: 15, color: scheme.onSurfaceVariant),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              progress?.currentName ?? '正在读取压缩包目录…',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+                      const Divider(),
+                      const SizedBox(height: 14),
+                      Text(
+                        controller.currentEta != null
+                            ? '${multi ? '当前压缩包' : '总体'}还需 ${formatDuration(controller.currentEta!)} · 压缩在后台线程运行，界面不会卡住'
+                            : (stopping
+                                ? '正在停止：当前这张图片处理完后结束，不会保存半成品'
+                                : '压缩在后台线程运行，处理当前图片时界面不会卡住'),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class _RunningView extends StatelessWidget {
   const _RunningView({required this.controller});
@@ -288,20 +494,57 @@ class _RunningView extends StatelessWidget {
 // ------------------------------------------------------------------ 结果
 
 class _ResultView extends StatelessWidget {
-  const _ResultView({required this.controller});
+  const _ResultView({required this.controller, this.desktop = false});
 
   final AppController controller;
+  final bool desktop;
 
   @override
   Widget build(BuildContext context) {
     final results = controller.results;
+    final scheme = Theme.of(context).colorScheme;
+    final deleteNote = Text(
+      '建议先点图片预览，确认压缩效果满意后再删原文件（删除后不可恢复）',
+      textAlign: desktop ? TextAlign.left : TextAlign.center,
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+    );
+    final shareButton = FilledButton.icon(
+      onPressed: () => _share(context),
+      icon: const Icon(Icons.ios_share_rounded),
+      label: Text(
+        results.length > 1
+            ? '保存 / 分享全部（${results.length} 个压缩包）'
+            : '保存 / 分享压缩包',
+      ),
+    );
+    final deleteButton = controller.deletableOriginalCount > 0
+        ? OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(foregroundColor: scheme.error),
+            onPressed: () => _confirmDeleteOriginals(context),
+            icon: const Icon(Icons.delete_outline_rounded),
+            label: Text('删除原压缩包（${controller.deletableOriginalCount} 个）'),
+          )
+        : null;
+    final backButton = OutlinedButton.icon(
+      onPressed: () {
+        controller.resetTask();
+        Navigator.of(context).pop();
+      },
+      icon: const Icon(Icons.refresh_rounded),
+      label: const Text('返回首页'),
+    );
 
     // 结果可能包含数百张图片，统一拍平成列表交给 ListView.builder 按需构建。
     final children = <Widget>[
       _SummaryCard(controller: controller),
       if (controller.jobErrors.isNotEmpty) ...[
         const SizedBox(height: 16),
-        _JobErrorsCard(messages: controller.jobErrors),
+        _JobErrorsCard(
+          messages: controller.jobErrors,
+          onViewLogs: () => _openLogs(context),
+        ),
       ],
     ];
     for (final result in results) {
@@ -314,55 +557,47 @@ class _ResultView extends StatelessWidget {
         ));
       }
     }
-    children.addAll([
-      const SizedBox(height: 12),
-      FilledButton.icon(
-        onPressed: () => _share(context),
-        icon: const Icon(Icons.ios_share_rounded),
-        label: Text(
-          results.length > 1
-              ? '保存 / 分享全部（${results.length} 个压缩包）'
-              : '保存 / 分享压缩包',
+    if (desktop) {
+      children.addAll([
+        const SizedBox(height: 20),
+        Wrap(
+          spacing: 12,
+          runSpacing: 10,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            shareButton,
+            ?deleteButton,
+            backButton,
+          ],
         ),
-      ),
-      if (controller.deletableOriginalCount > 0) ...[
+        if (deleteButton != null) ...[
+          const SizedBox(height: 8),
+          deleteNote,
+        ],
+      ]);
+    } else {
+      children.addAll([
+        const SizedBox(height: 12),
+        shareButton,
+        if (deleteButton != null) ...[
+          const SizedBox(height: 10),
+          deleteButton,
+          const SizedBox(height: 6),
+          Center(child: deleteNote),
+        ],
         const SizedBox(height: 10),
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            foregroundColor: Theme.of(context).colorScheme.error,
-          ),
-          onPressed: () => _confirmDeleteOriginals(context),
-          icon: const Icon(Icons.delete_outline_rounded),
-          label: Text('删除原压缩包（${controller.deletableOriginalCount} 个）'),
-        ),
-        const SizedBox(height: 6),
-        Center(
-          child: Text(
-            '建议先点图片预览，确认压缩效果满意后再删原文件（删除后不可恢复）',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-          ),
-        ),
-      ],
-      const SizedBox(height: 10),
-      OutlinedButton.icon(
-        onPressed: () {
-          controller.resetTask();
-          Navigator.of(context).pop();
-        },
-        icon: const Icon(Icons.refresh_rounded),
-        label: const Text('返回首页'),
-      ),
-    ]);
+        backButton,
+      ]);
+    }
 
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
+      padding: desktop
+          ? const EdgeInsets.fromLTRB(32, 22, 32, 40)
+          : const EdgeInsets.fromLTRB(20, 4, 20, 32),
       itemCount: children.length,
       itemBuilder: (context, index) => Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 920),
+          constraints: BoxConstraints(maxWidth: desktop ? 1020 : 920),
           child: children[index],
         ),
       ),
@@ -436,9 +671,10 @@ class _ResultView extends StatelessWidget {
 
 /// 批量里有压缩包没处理成功时的提示卡片。
 class _JobErrorsCard extends StatelessWidget {
-  const _JobErrorsCard({required this.messages});
+  const _JobErrorsCard({required this.messages, this.onViewLogs});
 
   final List<String> messages;
+  final VoidCallback? onViewLogs;
 
   @override
   Widget build(BuildContext context) {
@@ -476,6 +712,21 @@ class _JobErrorsCard extends StatelessWidget {
                     fontSize: 13,
                     height: 1.4,
                     color: scheme.onErrorContainer,
+                  ),
+                ),
+              ),
+            if (onViewLogs != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: scheme.onErrorContainer,
+                    ),
+                    onPressed: onViewLogs,
+                    icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                    label: const Text('查看运行日志（含时间、路径与堆栈）'),
                   ),
                 ),
               ),
@@ -991,14 +1242,91 @@ class _ImageTile extends StatelessWidget {
 // ------------------------------------------------------------------ 异常 / 取消
 
 class _ErrorView extends StatelessWidget {
-  const _ErrorView({required this.controller});
+  const _ErrorView({required this.controller, this.desktop = false});
 
   final AppController controller;
+  final bool desktop;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final message = SelectableText(
+      controller.errorMessage ?? '未知错误',
+      textAlign: desktop ? TextAlign.left : TextAlign.center,
+      style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+    );
+    final retry = FilledButton.icon(
+      onPressed: controller.retry,
+      icon: const Icon(Icons.refresh_rounded),
+      label: const Text('重试'),
+    );
+    final logs = OutlinedButton.icon(
+      onPressed: () => _openLogs(context),
+      icon: const Icon(Icons.receipt_long_outlined),
+      label: const Text('查看运行日志'),
+    );
+    final back = OutlinedButton(
+      onPressed: () {
+        controller.resetTask();
+        Navigator.of(context).pop();
+      },
+      child: const Text('返回首页'),
+    );
+
+    if (desktop) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(32),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 620),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(28),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: scheme.errorContainer,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(Icons.error_outline_rounded,
+                              size: 24, color: scheme.onErrorContainer),
+                        ),
+                        const SizedBox(width: 14),
+                        Text('压缩没有完成', style: theme.textTheme.titleLarge),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    message,
+                    const SizedBox(height: 10),
+                    Text(
+                      '完整的时间、输入/输出路径、错误信息和堆栈已写入运行日志，可在「设置 → 运行日志」里再次查看或复制。',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 22),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [retry, logs, back],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
@@ -1014,25 +1342,13 @@ class _ErrorView extends StatelessWidget {
             const SizedBox(height: 20),
             Text('压缩没有完成', style: theme.textTheme.titleLarge),
             const SizedBox(height: 8),
-            Text(
-              controller.errorMessage ?? '未知错误',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-            ),
+            message,
             const SizedBox(height: 24),
-            FilledButton.icon(
-              onPressed: controller.retry,
-              icon: const Icon(Icons.refresh_rounded),
-              label: const Text('重试'),
-            ),
+            retry,
             const SizedBox(height: 10),
-            OutlinedButton(
-              onPressed: () {
-                controller.resetTask();
-                Navigator.of(context).pop();
-              },
-              child: const Text('返回首页'),
-            ),
+            logs,
+            const SizedBox(height: 10),
+            back,
           ],
         ),
       ),
@@ -1041,14 +1357,67 @@ class _ErrorView extends StatelessWidget {
 }
 
 class _CancelledView extends StatelessWidget {
-  const _CancelledView({required this.controller});
+  const _CancelledView({required this.controller, this.desktop = false});
 
   final AppController controller;
+  final bool desktop;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final back = FilledButton(
+      onPressed: () {
+        controller.resetTask();
+        Navigator.of(context).pop();
+      },
+      child: const Text('返回首页'),
+    );
+
+    if (desktop) {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.all(28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(Icons.stop_circle_outlined,
+                            size: 24, color: scheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(width: 14),
+                      Text('已取消压缩', style: theme.textTheme.titleLarge),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    '没有保存半成品文件，已选压缩包和设置都还在。',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  back,
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -1070,13 +1439,7 @@ class _CancelledView extends StatelessWidget {
               style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
             ),
             const SizedBox(height: 24),
-            FilledButton(
-              onPressed: () {
-                controller.resetTask();
-                Navigator.of(context).pop();
-              },
-              child: const Text('返回首页'),
-            ),
+            back,
           ],
         ),
       ),

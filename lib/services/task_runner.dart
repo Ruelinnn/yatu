@@ -11,6 +11,28 @@ import '../core/models.dart';
 import '../core/preview_sampler.dart';
 import '../core/sevenz_io.dart' as sevenz;
 
+/// 后台任务失败：对用户仍只显示简短原因，同时携带后台原始异常文本与堆栈，
+/// 由主线程写进运行日志，方便出错时溯源。
+class TaskFailureException extends ArchiveFormatException {
+  TaskFailureException(
+    super.message, {
+    this.detail,
+    this.remoteStackTrace,
+  });
+
+  /// 后台的原始异常类型与消息（可能为空）。
+  final String? detail;
+
+  /// 后台 Isolate 里的堆栈文本（可能为空）。
+  final String? remoteStackTrace;
+
+  StackTrace? get remoteStack {
+    final text = remoteStackTrace;
+    if (text == null || text.trim().isEmpty) return null;
+    return StackTrace.fromString(text);
+  }
+}
+
 /// 正在运行的任务句柄。
 class TaskHandle {
   TaskHandle._(this.future, this._cancel);
@@ -57,9 +79,19 @@ class TaskRunner {
       exitPort.close();
     }
 
-    void fail(String message) {
+    void fail(String message, {String? detail, String? stack}) {
       if (!completer.isCompleted) {
-        completer.completeError(ArchiveFormatException(message));
+        final remote = (stack == null || stack.trim().isEmpty)
+            ? null
+            : StackTrace.fromString(stack);
+        completer.completeError(
+          TaskFailureException(
+            message,
+            detail: detail,
+            remoteStackTrace: stack,
+          ),
+          remote,
+        );
       }
       finish();
     }
@@ -84,8 +116,16 @@ class TaskRunner {
           finish();
         case 'error':
           if (!completer.isCompleted) {
+            final stack = message['stack'] as String?;
             completer.completeError(
-              ArchiveFormatException(message['message'] as String? ?? '压缩失败'),
+              TaskFailureException(
+                message['message'] as String? ?? '压缩失败',
+                detail: message['detail'] as String?,
+                remoteStackTrace: stack,
+              ),
+              (stack == null || stack.trim().isEmpty)
+                  ? null
+                  : StackTrace.fromString(stack),
             );
           }
           finish();
@@ -96,12 +136,14 @@ class TaskRunner {
     errorPort.listen((message) {
       if (finished) return;
       var detail = '未知错误';
+      String? stack;
       if (message is List && message.isNotEmpty) {
         detail = '${message.first}';
+        if (message.length > 1 && message[1] != null) stack = '${message[1]}';
       } else if (message != null) {
         detail = '$message';
       }
-      fail('后台任务出现异常：$detail');
+      fail('后台任务出现异常：$detail', detail: detail, stack: stack);
     });
 
     // 后台 Isolate 退出但没有发回结果（例如被系统因内存不足杀掉）：
@@ -125,8 +167,14 @@ class TaskRunner {
         onExit: exitPort.sendPort,
       ).then<void>(
         (_) {},
-        onError: (Object error) {
-          if (!finished) fail('无法启动后台任务，请重试或重启应用');
+        onError: (Object error, StackTrace stack) {
+          if (!finished) {
+            fail(
+              '无法启动后台任务，请重试或重启应用',
+              detail: '$error',
+              stack: '$stack',
+            );
+          }
         },
       ),
     );
@@ -173,9 +221,19 @@ class TaskRunner {
       exitPort.close();
     }
 
-    void fail(String message) {
+    void fail(String message, {String? detail, String? stack}) {
       if (!completer.isCompleted) {
-        completer.completeError(ArchiveFormatException(message));
+        final remote = (stack == null || stack.trim().isEmpty)
+            ? null
+            : StackTrace.fromString(stack);
+        completer.completeError(
+          TaskFailureException(
+            message,
+            detail: detail,
+            remoteStackTrace: stack,
+          ),
+          remote,
+        );
       }
       finish();
     }
@@ -200,8 +258,16 @@ class TaskRunner {
           finish();
         case 'error':
           if (!completer.isCompleted) {
+            final stack = message['stack'] as String?;
             completer.completeError(
-              ArchiveFormatException(message['message'] as String? ?? '解压 7z 失败'),
+              TaskFailureException(
+                message['message'] as String? ?? '解压 7z 失败',
+                detail: message['detail'] as String?,
+                remoteStackTrace: stack,
+              ),
+              (stack == null || stack.trim().isEmpty)
+                  ? null
+                  : StackTrace.fromString(stack),
             );
           }
           finish();
@@ -212,12 +278,14 @@ class TaskRunner {
     errorPort.listen((message) {
       if (finished) return;
       var detail = '未知错误';
+      String? stack;
       if (message is List && message.isNotEmpty) {
         detail = '${message.first}';
+        if (message.length > 1 && message[1] != null) stack = '${message[1]}';
       } else if (message != null) {
         detail = '$message';
       }
-      fail('7z 转换出现异常：$detail');
+      fail('7z 转换出现异常：$detail', detail: detail, stack: stack);
     });
 
     // 后台 Isolate 退出但没有发回结果（例如被系统因内存不足杀掉）：
@@ -241,8 +309,14 @@ class TaskRunner {
         onExit: exitPort.sendPort,
       ).then<void>(
         (_) {},
-        onError: (Object error) {
-          if (!finished) fail('无法启动 7z 转换，请重试');
+        onError: (Object error, StackTrace stack) {
+          if (!finished) {
+            fail(
+              '无法启动 7z 转换，请重试',
+              detail: '$error',
+              stack: '$stack',
+            );
+          }
         },
       ),
     );
@@ -310,14 +384,28 @@ Future<void> _workerMain(List<Object?> args) async {
     reply.send(<String, Object?>{'type': 'done', 'data': result});
   } on TaskCancelledException {
     reply.send(<String, Object?>{'type': 'cancelled'});
-  } on ArchiveFormatException catch (e) {
-    reply.send(<String, Object?>{'type': 'error', 'message': e.message});
-  } on OutputReplaceException catch (e) {
-    reply.send(<String, Object?>{'type': 'error', 'message': e.message});
-  } catch (e) {
+  } on ArchiveFormatException catch (e, st) {
+    reply.send(<String, Object?>{
+      'type': 'error',
+      'message': e.message,
+      'detail': '${e.runtimeType}: $e',
+      'stack': '$st',
+    });
+  } on OutputReplaceException catch (e, st) {
+    reply.send(<String, Object?>{
+      'type': 'error',
+      'message': e.message,
+      'detail': '${e.runtimeType}: $e'
+          '${e.backupPath == null ? '' : ' | backupPath=${e.backupPath}'}'
+          '${e.cause == null ? '' : ' | cause=${e.cause.runtimeType}: ${e.cause}'}',
+      'stack': '$st',
+    });
+  } catch (e, st) {
     reply.send(<String, Object?>{
       'type': 'error',
       'message': friendlyFileError(e, fallback: '压缩失败，请确认存储空间充足且输出文件未被占用'),
+      'detail': '${e.runtimeType}: $e',
+      'stack': '$st',
     });
   } finally {
     control.close();
@@ -350,12 +438,19 @@ Future<void> _sevenZipWorkerMain(List<Object?> args) async {
     reply.send(<String, Object?>{'type': 'done', 'size': size});
   } on sevenz.SevenZipCancelledException {
     reply.send(<String, Object?>{'type': 'cancelled'});
-  } on ArchiveFormatException catch (e) {
-    reply.send(<String, Object?>{'type': 'error', 'message': e.message});
-  } catch (e) {
+  } on ArchiveFormatException catch (e, st) {
+    reply.send(<String, Object?>{
+      'type': 'error',
+      'message': e.message,
+      'detail': '${e.runtimeType}: $e',
+      'stack': '$st',
+    });
+  } catch (e, st) {
     reply.send(<String, Object?>{
       'type': 'error',
       'message': friendlyFileError(e, fallback: '解压 7z 失败，文件可能已损坏或存储空间不足'),
+      'detail': '${e.runtimeType}: $e',
+      'stack': '$st',
     });
   } finally {
     control.close();
