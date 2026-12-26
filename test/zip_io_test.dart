@@ -104,6 +104,34 @@ void main() {
     }
   });
 
+  test('addCompactLike 对 Deflate 源条目继续压缩，内容可被双方读回', () {
+    final src = Archive();
+    final payload = Uint8List.fromList(
+      List.generate(20000, (i) => (i ~/ 16) % 64),
+    );
+    src.add(ArchiveFile.bytes('pic/001.jpg', payload));
+    final srcPath = '${tempDir.path}/compact_src.zip';
+    File(srcPath).writeAsBytesSync(ZipEncoder().encodeBytes(src));
+    final reader = ZipReader.open(srcPath);
+    final entry = reader.entries.single;
+    expect(entry.method, methodDeflate);
+
+    final outPath = '${tempDir.path}/compact_out.zip';
+    final w = ZipWriter.create(outPath);
+    final written = w.addCompactLike(entry, entry.name, payload);
+    w.finish();
+    reader.close();
+    expect(written, lessThan(payload.length));
+
+    final outReader = ZipReader.open(outPath);
+    final outEntry = outReader.entries.single;
+    expect(outEntry.method, methodDeflate);
+    expect(outReader.readEntry(outEntry), payload);
+    outReader.close();
+    final outArchive = ZipDecoder().decodeBytes(File(outPath).readAsBytesSync());
+    expect(outArchive.files.single.content, payload);
+  });
+
   test('不是 zip 时报友好错误', () {
     final fake = '${tempDir.path}/fake.zip';
     File(fake).writeAsStringSync('not a zip');

@@ -139,11 +139,20 @@ class TargetCompressor {
     required String name,
     required CompressionOptions options,
     int? targetBytesOverride,
+    int? compressedBudget,
     img.QuantizeMethod paletteQuantizer = img.QuantizeMethod.octree,
   }) {
     final auto = options.autoTarget;
     final comicBrowse = options.comicBrowseOptimize && !options.readerOptimize;
     final target = targetBytesOverride ?? options.targetBytes;
+    // 源压缩包内条目若是 Deflate 压缩，磁盘占用按压缩后大小算；重编码时
+    // 以更小的那个为上限，保证最终写回的条目不会比原包里的条目更大。
+    final referenceBytes =
+        compressedBudget != null &&
+            compressedBudget > 0 &&
+            compressedBudget < input.length
+        ? compressedBudget
+        : input.length;
     // 将解码器的全局像素上限收紧到同一水平，作为文件头无法识别时的兜底保护。
     if (img.Decoder.defaultMaxPixels > kMaxSafePixels ||
         img.Decoder.defaultMaxPixels <= 0) {
@@ -366,6 +375,7 @@ class TargetCompressor {
         final normalized = _encodeComicJpegNoLarger(
           image: browseImg,
           input: input,
+          referenceBytes: referenceBytes,
           exif: preservedExif,
           allowPassthrough:
               !needsResize &&
@@ -412,6 +422,7 @@ class TargetCompressor {
         longEdge: longEdge,
         jpegProbe: jpegProbe,
         comicBrowse: comicBrowse,
+        referenceBytes: referenceBytes,
       );
     }
 
@@ -660,6 +671,7 @@ class TargetCompressor {
     required int longEdge,
     _JpegProbe? jpegProbe,
     required bool comicBrowse,
+    required int referenceBytes,
   }) {
     final needsResize = cap != null && longEdge > cap;
     var w = srcW;
@@ -714,6 +726,7 @@ class TargetCompressor {
       final normalized = _encodeComicJpegNoLarger(
         image: resized,
         input: input,
+        referenceBytes: referenceBytes,
         exif: exif,
         allowPassthrough: true,
       );
@@ -734,7 +747,7 @@ class TargetCompressor {
       bytes = _encodeJpeg(resized, quality, exif: exif);
       // 重编码后体积反而更大（原图已是高压缩 JPEG，或很小的 PNG / BMP / WebP 转为 JPEG 后变大）：
       // 尺寸未超限时保留原图，避免输出比输入更大。
-      if (canKeepOriginal && bytes.length >= input.length) {
+      if (canKeepOriginal && bytes.length >= referenceBytes) {
         return CompressedImage(
           bytes: input,
           format: _passthroughFormat(name, input),
@@ -826,18 +839,19 @@ class TargetCompressor {
   _encodeComicJpegNoLarger({
     required img.Image image,
     required Uint8List input,
+    required int referenceBytes,
     required img.ExifData? exif,
     required bool allowPassthrough,
   }) {
     final first = _encodeJpeg(image, kComicAutoQuality, exif: exif);
-    if (first.length <= input.length) {
+    if (first.length <= referenceBytes) {
       return (bytes: first, quality: kComicAutoQuality, passthrough: false);
     }
     var smallest = first;
     var smallestQ = kComicAutoQuality;
     for (final q in const [78, 70, 62, 55, 48, 42, 36, 30]) {
       final candidate = _encodeJpeg(image, q, exif: exif);
-      if (candidate.length <= input.length) {
+      if (candidate.length <= referenceBytes) {
         return (bytes: candidate, quality: q, passthrough: false);
       }
       if (candidate.length < smallest.length) {

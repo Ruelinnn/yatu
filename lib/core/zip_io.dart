@@ -860,6 +860,48 @@ class ZipWriter {
     return data.length;
   }
 
+  /// 按源条目的压缩风格写回图片：源条目原本是 Deflate 且新数据确实能压小时，
+  /// 继续用 Deflate（避免把源包原本省下的体积“还原”成更大文件）；否则原样存储。
+  int addCompactLike(ZipEntryInfo src, String newName, List<int> data) {
+    if (src.method == methodDeflate) {
+      final packed = _deflateRawBytes(data);
+      if (packed.length < data.length) {
+        final encoded = encodeEntryName(newName, preferUtf8: src.isUtf8);
+        _validateName(encoded.bytes);
+        _writeEntry(
+          rawName: encoded.bytes,
+          flags: encoded.utf8 ? 0x800 : 0,
+          method: methodDeflate,
+          modTime: src.modTime,
+          modDate: src.modDate,
+          crc: getCrc32(data),
+          csize: packed.length,
+          usize: data.length,
+        );
+        _writeBytes(packed);
+        return packed.length;
+      }
+    }
+    return addStoredLike(src, newName, data);
+  }
+
+  static Uint8List _deflateRawBytes(List<int> data) {
+    final filter = RawZLibFilter.deflateFilter(raw: true);
+    final out = BytesBuilder(copy: true);
+    void drain({required bool end}) {
+      while (true) {
+        final chunk = filter.processed(flush: end, end: end);
+        if (chunk == null || chunk.isEmpty) break;
+        out.add(chunk);
+      }
+    }
+
+    filter.process(data, 0, data.length);
+    drain(end: false);
+    drain(end: true);
+    return out.takeBytes();
+  }
+
   /// 按原压缩方式搬运条目（分块读取，不整条读进内存）。
   void copyRawStreamed(
     ZipReader reader,

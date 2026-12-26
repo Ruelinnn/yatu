@@ -391,6 +391,8 @@ Future<ArchiveResult> processArchive(
             name: entry.name,
             options: options,
             targetBytesOverride: budgetPerImage,
+            compressedBudget:
+                entry.method == methodDeflate ? entry.compressedSize : null,
           );
           // 格式变了（如 PNG → JPEG）扩展名也跟着改，避免「png 文件名里装着 jpeg 数据」。
           final desiredName = compressed.passthrough
@@ -401,7 +403,7 @@ Future<ArchiveResult> processArchive(
                 );
           // 转格式后若与已有条目重名（如 001.png 与 001.jpg 都转为 jpg），自动改名为 001_2.jpg。
           final outputName = _claimUniqueName(desiredName, usedNames);
-          out.addStoredLike(entry, outputName, compressed.bytes);
+          out.addCompactLike(entry, outputName, compressed.bytes);
           results.add(ImageResult(
             name: entry.name,
             outputName: outputName,
