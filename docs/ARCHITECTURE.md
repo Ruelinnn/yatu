@@ -30,7 +30,7 @@
 ## 压缩包处理与数据安全
 
 - ZIP 使用自带的 `zip_io.dart` 流式读取与写入，校验 CRC32、条目大小与 ZIP64 边界；非图片条目分块原样搬运。
-- 压缩后的图片以 `addCompactLike` 写回 ZIP：源条目原本是 Deflate 且新数据能继续压小时沿用 Deflate，否则不压缩存储（`addStoredLike`）；透传原图片条目的 `modTime` / `modDate`。
+- 压缩后的图片以 `addCompactLike` 写回 ZIP：源条目原本是 Deflate 且新数据能继续压小时沿用 Deflate，否则不压缩存储（`addStoredLike`）；原样保留（未重编码）的条目直接按原压缩字节搬运，包内大小与源条目一致；透传原图片条目的 `modTime` / `modDate`。
 - 每轮结果先写入 `.part` 临时文件，完成后替换正式输出；失败或取消时只清理 `.part` 临时文件。Windows 下目标被占用时先改名为 `.bak`（已有备份则用 `.bak.1`…）再换入；换入失败会尝试恢复，恢复失败时保留备份并在错误中给出路径，绝不自动删除 `.bak`。
 - 7z 先转为临时 ZIP 再复用完整流程，转换 Isolate 监听异常与意外退出，避免界面卡死。
 

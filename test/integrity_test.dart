@@ -400,7 +400,11 @@ void main() {
       final bad = result.images.firstWhere((i) => i.name == 'bad.jpg');
       expect(bad.error, isNotNull);
       expect(bad.corrupt, isFalse);
-      expect(bad.compressedBytes, 400);
+      final outReader = ZipReader.open(out);
+      final badEntry = outReader.entries.firstWhere((e) => e.name == 'bad.jpg');
+      expect(bad.compressedBytes, badEntry.compressedSize);
+      expect(bad.originalBytes, badEntry.compressedSize);
+      outReader.close();
       expect(verifyZipArchive(out, expectedFileCount: 2), isNull);
     });
 
@@ -549,6 +553,53 @@ void main() {
       );
       expect(File(out).existsSync(), isFalse);
       expect(File('$out.part').existsSync(), isFalse);
+    });
+
+    test('Deflate 源包：直通条目原样搬运字节，统计字段与实际条目体积一致', () async {
+      final small = noisyJpeg(320, 240, quality: 10);
+      final big = noisyJpeg(1200, 900, quality: 95);
+      final src = Archive()
+        ..add(ArchiveFile.bytes('small.jpg', small))
+        ..add(ArchiveFile.bytes('big.jpg', big));
+      final srcPath = '${tempDir.path}/deflate_src.zip';
+      File(srcPath).writeAsBytesSync(ZipEncoder().encodeBytes(src));
+      final srcReader = ZipReader.open(srcPath);
+      expect(srcReader.entries.every((e) => e.method == methodDeflate), isTrue);
+      final srcSmall = srcReader.entries.firstWhere((e) => e.name == 'small.jpg');
+      final srcSizeByName = {
+        for (final e in srcReader.entries) e.name: e.compressedSize,
+      };
+      srcReader.close();
+
+      final out = '${tempDir.path}/deflate_out.zip';
+      final result = await processArchive(
+        makeJob(
+          srcPath,
+          out,
+          const CompressionOptions(
+            targetBytes: 1024 * 1024,
+            autoTarget: true,
+            preset: ContentPreset.comic,
+            comicBrowseOptimize: true,
+          ),
+        ),
+        onProgress: (_) {},
+        cancel: CancelFlag(),
+      );
+      expect(result.failedCount, 0);
+      final outReader = ZipReader.open(out);
+      for (final item in result.images) {
+        final e = outReader.entries.firstWhere((x) => x.name == item.outputName);
+        expect(item.compressedBytes, e.compressedSize);
+        expect(item.originalBytes, srcSizeByName[item.name]);
+      }
+      final smallOut = outReader.entries.firstWhere((x) => x.name == 'small.jpg');
+      final smallItem = result.images.firstWhere((i) => i.name == 'small.jpg');
+      expect(smallItem.skipped, isTrue);
+      expect(smallItem.compressedBytes, srcSmall.compressedSize);
+      expect(smallOut.compressedSize, srcSmall.compressedSize);
+      expect(smallOut.crc32, srcSmall.crc32);
+      outReader.close();
     });
   });
 }

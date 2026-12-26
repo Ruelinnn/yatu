@@ -1216,6 +1216,39 @@ void main() {
       }
     });
 
+    test('超大低质量 4:4:4 漫画页需要缩尺寸时，即使降档仍更大也不原样直通', () {
+      final im = img.Image(width: 2000, height: 1500);
+      final rnd = math.Random(3);
+      for (var y = 0; y < im.height; y++) {
+        for (var x = 0; x < im.width; x++) {
+          final base = (math.sin(x / 18.0) * 100 + math.cos(y / 14.0) * 100)
+                  .round() +
+              128;
+          im.setPixelRgb(
+            x,
+            y,
+            (base + rnd.nextInt(40)).clamp(0, 255),
+            (base + rnd.nextInt(40)).clamp(0, 255),
+            (base + rnd.nextInt(40)).clamp(0, 255),
+          );
+        }
+      }
+      final lowQ = img.encodeJpg(im, quality: 1, chroma: img.JpegChroma.yuv444);
+      final out = TargetCompressor.compressToTarget(
+        lowQ,
+        name: 'big_lowq.jpg',
+        options: const CompressionOptions(
+          targetBytes: 1,
+          autoTarget: true,
+          preset: ContentPreset.comic,
+          comicBrowseOptimize: true,
+        ),
+      );
+      expect(out.passthrough, isFalse);
+      expect(math.max(out.width, out.height), kComicAutoLongEdge);
+      expectBaseline420(out.bytes, '超大低质量漫画页');
+    });
+
     test('指定大小模式下，4:4:4 旧漫画页即使远小于目标也会重编码为 4:2:0', () {
       final original = img.encodeJpg(
         makeComic(800, 1120),

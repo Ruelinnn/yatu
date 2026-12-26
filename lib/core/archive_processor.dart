@@ -374,8 +374,8 @@ Future<ArchiveResult> processArchive(
           copyOther(entry);
           results.add(ImageResult(
             name: entry.name,
-            originalBytes: entry.uncompressedSize,
-            compressedBytes: entry.uncompressedSize,
+            originalBytes: entry.compressedSize,
+            compressedBytes: entry.compressedSize,
             outputFormat: extensionOf(entry.name).replaceFirst('.', ''),
             error: e.message,
             errorStack: '${e.runtimeType}: ${e.message}\n$st',
@@ -391,39 +391,54 @@ Future<ArchiveResult> processArchive(
             name: entry.name,
             options: options,
             targetBytesOverride: budgetPerImage,
-            compressedBudget:
-                entry.method == methodDeflate ? entry.compressedSize : null,
           );
+          if (compressed.passthrough) {
+            // 原图未重编码：直接按原压缩字节搬运，磁盘体积与源条目完全一致，
+            // 既不重复 Deflate 也不会因重写存储方式而变大。
+            copyOther(entry);
+            results.add(ImageResult(
+              name: entry.name,
+              outputName: safe.name,
+              originalBytes: entry.compressedSize,
+              compressedBytes: entry.compressedSize,
+              outputFormat: extensionOf(entry.name).replaceFirst('.', ''),
+              width: compressed.width,
+              height: compressed.height,
+              originalWidth: compressed.sourceWidth,
+              originalHeight: compressed.sourceHeight,
+              skipped: true,
+            ));
+            usedNames.add(safe.name.toLowerCase());
+            continue;
+          }
           // 格式变了（如 PNG → JPEG）扩展名也跟着改，避免「png 文件名里装着 jpeg 数据」。
-          final desiredName = compressed.passthrough
-              ? safe.name
-              : replaceExtension(
-                  safe.name,
-                  compressed.format == 'jpeg' ? 'jpg' : compressed.format,
-                );
+          final desiredName = replaceExtension(
+            safe.name,
+            compressed.format == 'jpeg' ? 'jpg' : compressed.format,
+          );
           // 转格式后若与已有条目重名（如 001.png 与 001.jpg 都转为 jpg），自动改名为 001_2.jpg。
           final outputName = _claimUniqueName(desiredName, usedNames);
-          out.addCompactLike(entry, outputName, compressed.bytes);
+          final writtenBytes = out.addCompactLike(entry, outputName, compressed.bytes);
           results.add(ImageResult(
             name: entry.name,
             outputName: outputName,
-            originalBytes: original.length,
-            compressedBytes: compressed.bytes.length,
+            originalBytes: entry.compressedSize,
+            compressedBytes: writtenBytes,
             outputFormat: compressed.format,
             width: compressed.width,
             height: compressed.height,
             originalWidth: compressed.sourceWidth,
             originalHeight: compressed.sourceHeight,
             quality: compressed.quality,
-            skipped: compressed.passthrough,
+            skipped: false,
           ));
         } catch (e, st) {
           // 单张失败不影响整个包：保留原图，把原因记下来。
           copyOther(entry);
           results.add(ImageResult(
             name: entry.name,
-            originalBytes: original.length,
-            compressedBytes: original.length,
+            originalBytes: entry.compressedSize,
+            compressedBytes: entry.compressedSize,
             outputFormat: extensionOf(entry.name).replaceFirst('.', ''),
             error: _describeImageError(e),
             errorStack: '${e.runtimeType}: $e\n$st',
