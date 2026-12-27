@@ -28,9 +28,20 @@ const int kAutoQuality = 82;
 const int kPhotoAutoLongEdge = 1920;
 const int kPhotoAutoQuality = 85;
 
-/// 漫画预设的自动模式参数：长边与通用一致，质量略高以保住线条。
+/// 漫画浏览优化：长边上限与质量。
 const int kComicAutoLongEdge = 1600;
 const int kComicAutoQuality = 85;
+
+/// 高分辨率漫画原页（原图长边 ≥ [kComicHiResMinSource] 像素，如 2000～3000 px 的
+/// 高清扫描 / PNG 原档）改用 [kComicHiResLongEdge]：按 1600 缩会明显糊掉线条和网点，
+/// 按 2560 仍能省 80% 以上且观感与原图基本一致。普通尺寸的页面继续按 1600 压。
+const int kComicHiResMinSource = 2400;
+const int kComicHiResLongEdge = 2560;
+
+/// 漫画浏览优化「不越压越大」时允许降到的质量下限（70）。
+/// q70 仍比原图大且允许原样保留时，直接保留原图，不再为省几个百分点把已高压缩的
+/// 原图（如 WebP 漫画包）硬降到 q30。只有必须重编码（缩尺寸 / 清元数据）时才继续降。
+const int kComicNoLargerMinQuality = 70;
 
 /// 允许解码的最大像素数（约 6400 万像素，可覆盖 6750×9000 等常见高清图）。
 /// 按每像素 3~4 字节估算，解码后的像素缓冲覆盖 72MP、100MP 相机原图；按每像素 3~4 字节估算像素缓冲约 384~512 MB；超过该上限时在解码前
@@ -162,6 +173,9 @@ class TargetCompressor {
     // 阅读优化：仅凭文件头即可确认「基线 + 4:2:0 + 无 EXIF/ICC 等元数据 + 尺寸不超标」时
     // 直接原样复用，无需解码，内存占用最低。
     final jpegPassthroughFormat = _passthroughFormat(name, input);
+    final headerLong = headerDims == null
+        ? null
+        : math.max(headerDims.$1, headerDims.$2);
 
     if (options.readerOptimize) {
       final readerCap = options.maxLongEdge ?? kReaderLongEdge;
@@ -190,8 +204,11 @@ class TargetCompressor {
         jpegProbe.lumaQuantAvg >= _alreadyTightJpegLumaQuantAvg &&
         options.format != OutputFormat.png &&
         headerDims != null) {
-      final autoCap = options.maxLongEdge ?? autoLongEdgeFor(options.preset);
-      if (math.max(headerDims.$1, headerDims.$2) <= autoCap) {
+      final autoCap = options.maxLongEdge ??
+          (comicBrowse
+              ? comicBrowseLongEdgeFor(headerLong!)
+              : autoLongEdgeFor(options.preset));
+      if (headerLong! <= autoCap) {
         return CompressedImage(
           bytes: input,
           format: jpegPassthroughFormat,
@@ -240,13 +257,15 @@ class TargetCompressor {
     // 实际生效的长边上限：自动模式按内容预设取默认值，可被高级选项覆盖；
     // 漫画浏览优化在指定大小模式下也限制到漫画长边，避免超大页图继续拖慢翻页。
     final preset = options.preset;
+    final comicCap = comicBrowseLongEdgeFor(longEdge);
     final manualCap = comicBrowse
         ? (options.maxLongEdge == null
-              ? kComicAutoLongEdge
-              : math.min(options.maxLongEdge!, kComicAutoLongEdge))
+              ? comicCap
+              : math.min(options.maxLongEdge!, comicCap))
         : options.maxLongEdge;
     final cap = auto
-        ? (options.maxLongEdge ?? autoLongEdgeFor(preset))
+        ? (options.maxLongEdge ??
+              (comicBrowse ? comicCap : autoLongEdgeFor(preset)))
         : manualCap;
     final needsResize = cap != null && longEdge > cap;
 
@@ -307,8 +326,14 @@ class TargetCompressor {
     final browseReady =
         jpegProbe != null &&
         jpegProbe.reusable &&
-        headerDims != null &&
-        math.max(headerDims.$1, headerDims.$2) <= kComicAutoLongEdge;
+        headerLong != null &&
+        headerLong <=
+            (options.maxLongEdge == null
+                ? comicBrowseLongEdgeFor(headerLong)
+                : math.min(
+                    options.maxLongEdge!,
+                    comicBrowseLongEdgeFor(headerLong),
+                  ));
     if (!auto &&
         !(comicBrowse && !browseReady) &&
         !needsResize &&
@@ -371,7 +396,7 @@ class TargetCompressor {
           compressedBudget: compressedBudget,
           exif: preservedExif,
           allowPassthrough:
-              !needsResize &&
+              (!needsResize || _looksLikeWebp(input)) &&
               input.length <= target &&
               _passthroughKeepsPrivacy(input, options, jpegProbe: jpegProbe),
         );
@@ -520,6 +545,12 @@ class TargetCompressor {
     ContentPreset.comic => kComicAutoLongEdge,
     ContentPreset.general => kAutoLongEdge,
   };
+
+  /// 漫画浏览优化的长边上限（按原图长边自适应）：高清原页用 2560，其余用 1600。
+  static int comicBrowseLongEdgeFor(int sourceLongEdge) =>
+      sourceLongEdge >= kComicHiResMinSource
+          ? kComicHiResLongEdge
+          : kComicAutoLongEdge;
 
   /// 自动模式使用的 JPEG 质量（按内容预设）。
   static int autoQualityFor(ContentPreset preset) => switch (preset) {
@@ -706,8 +737,9 @@ class TargetCompressor {
     }
 
     final quality = autoQualityFor(preset);
+    // WebP 原页即使尺寸超标也允许在「降到 q70 仍比原图大」时原样保留（见 _looksLikeWebp）。
     final canKeepOriginal =
-        !needsResize &&
+        (!needsResize || (comicBrowse && _looksLikeWebp(input))) &&
         _passthroughKeepsPrivacy(input, options, jpegProbe: jpegProbe);
     // 漫画浏览优化下，原图若是 4:4:4/渐进式/带元数据的 JPEG，优先规整成基线 4:2:0；
     // 但规整后如果反而更大，先逐档降质量尝试；仍不更小则原样保留，绝不越压越大。
@@ -828,7 +860,10 @@ class TargetCompressor {
   }
 
   /// 漫画页规整为基线 4:2:0。若按默认画质 85 重编码反而比原图更大，
-  /// 逐档降质量直到体积小于原图；仍然压不小且允许保留原图时，返回原图直通。
+  /// 逐档降质量降到 [kComicNoLargerMinQuality]（70）；仍压不小且允许保留原图时，
+  /// 返回原图直通（不再为省几个百分点把 WebP 等已高压缩的原图硬降到 q30）。
+  /// 必须重编码（缩尺寸 / 清元数据，[allowPassthrough] 为 false）时，才继续往下降到 30，
+  /// 尽量避免输出比原图更大。
   static ({Uint8List bytes, int quality, bool passthrough})
   _encodeComicJpegNoLarger({
     required img.Image image,
@@ -851,7 +886,9 @@ class TargetCompressor {
     var smallest = first;
     var smallestMeasure = measure(first);
     var smallestQ = kComicAutoQuality;
-    for (final q in const [78, 70, 62, 55, 48, 42, 36, 30]) {
+
+    // 第一段：只降到质量下限（78 → 70）。
+    for (final q in const [78, kComicNoLargerMinQuality]) {
       final candidate = _encodeJpeg(image, q, exif: exif);
       final m = measure(candidate);
       if (m <= limit) {
@@ -864,9 +901,23 @@ class TargetCompressor {
       }
     }
     if (allowPassthrough) {
+      // 到下限还比原图大：原样保留，不牺牲画质换那点体积。
       return (bytes: input, quality: 0, passthrough: true);
     }
-    // 必须改尺寸/清元数据时不能再保留原图，取最小档并记录真实质量。
+    // 第二段：必须重编码，继续往下降，尽量不越压越大。
+    for (final q in const [62, 55, 48, 42, 36, 30]) {
+      final candidate = _encodeJpeg(image, q, exif: exif);
+      final m = measure(candidate);
+      if (m <= limit) {
+        return (bytes: candidate, quality: q, passthrough: false);
+      }
+      if (m < smallestMeasure) {
+        smallest = candidate;
+        smallestMeasure = m;
+        smallestQ = q;
+      }
+    }
+    // 不可原样保留时取最小档并记录真实质量。
     return (bytes: smallest, quality: smallestQ, passthrough: false);
   }
 
@@ -1091,6 +1142,19 @@ class TargetCompressor {
       input[1] == 0x50 &&
       input[2] == 0x4E &&
       input[3] == 0x47;
+
+  /// 原图是否为 WebP（RIFF....WEBP）。WebP 本身压缩率高，转 JPEG 想更小只能靠降质量；
+  /// 漫画浏览优化里这类原页即使尺寸超标，也不为了缩小而把它降到 q70 以下。
+  static bool _looksLikeWebp(Uint8List input) =>
+      input.length >= 12 &&
+      input[0] == 0x52 &&
+      input[1] == 0x49 &&
+      input[2] == 0x46 &&
+      input[3] == 0x46 &&
+      input[8] == 0x57 &&
+      input[9] == 0x45 &&
+      input[10] == 0x42 &&
+      input[11] == 0x50;
 
   /// 指定大小模式下，输出格式与输入实际字节格式一致时才允许原样直通。
   static bool _formatAllowsPassthrough(OutputFormat format, Uint8List input) {

@@ -74,16 +74,16 @@ class _PrePreviewScreenState extends State<PrePreviewScreen> {
       return '阅读优化：统一基线 JPEG、长边 ≤ ${eff.maxLongEdge ?? kReaderLongEdge}、画质 $kReaderQuality，不追求更小';
     }
     if (eff.comicBrowseOptimize && eff.preset == ContentPreset.comic) {
-      final cap = (eff.maxLongEdge == null ||
-              eff.maxLongEdge! > kComicAutoLongEdge)
-          ? kComicAutoLongEdge
-          : eff.maxLongEdge!;
+      final manual = eff.maxLongEdge;
+      final capLabel = manual == null
+          ? '$kComicAutoLongEdge（高清原页 $kComicHiResLongEdge）'
+          : '${manual > kComicHiResLongEdge ? kComicHiResLongEdge : manual}';
       final detected = widget.item.detectedContent == ArchiveContentKind.comic &&
           widget.controller.contentPreset != ContentPreset.comic
           ? '自动识别为漫画，'
           : '';
       final base =
-          '$detected漫画浏览优化：基线 JPEG 4:2:0、长边 ≤ $cap、画质 $kComicAutoQuality';
+          '$detected漫画浏览优化：基线 JPEG 4:2:0、长边 ≤ $capLabel、画质 $kComicAutoQuality';
       if (eff.autoTarget) return base;
       final target = formatTargetLabel(eff.targetBytes);
       return eff.sizeMode == SizeMode.perImage

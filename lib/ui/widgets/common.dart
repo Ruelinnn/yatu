@@ -76,5 +76,5 @@ String contentPresetLabel(ContentPreset preset) => switch (preset) {
 String contentPresetHint(ContentPreset preset) => switch (preset) {
       ContentPreset.general => '均衡体积与清晰度；压缩包里是漫画时会自动识别并按漫画浏览优化',
       ContentPreset.photo => '照片集保留高分辨率；同一批里的漫画会自动识别并按漫画浏览优化',
-      ContentPreset.comic => '统一基线 JPEG 4:2:0、长边 1600，翻页更流畅，适合漫画与扫描件',
+      ContentPreset.comic => '统一基线 JPEG 4:2:0、长边一般 1600（高清原页 2560），翻页更流畅，适合漫画与扫描件',
     };

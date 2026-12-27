@@ -1259,6 +1259,67 @@ void main() {
       }
     });
 
+    test('漫画浏览优化：降到质量下限 70 仍压不小就原样保留，不再硬降到 q30', () {
+      // 模拟 WebP 这类本身已经压得很紧的漫画原页：4:4:4、低质量、尺寸不超标。
+      final base = img.decodeJpg(makeNoisyJpeg(800, 600))!;
+      final original = img.encodeJpg(
+        base,
+        quality: 40,
+        chroma: img.JpegChroma.yuv444,
+      );
+      TargetCompressor.debugJpegEncodeCount = 0;
+      final out = TargetCompressor.compressToTarget(
+        original,
+        name: 'webp_like.jpg',
+        options: const CompressionOptions(
+          targetBytes: 1,
+          autoTarget: true,
+          preset: ContentPreset.comic,
+          comicBrowseOptimize: true,
+        ),
+      );
+      expect(out.passthrough, isTrue);
+      expect(out.bytes, original);
+      // 只试了 85、78、70 三档就停手，不再往 62～30 继续降。
+      expect(TargetCompressor.debugJpegEncodeCount, lessThanOrEqualTo(3));
+    });
+
+    test('漫画浏览优化：高清原页保留到 2560，普通页仍压到 1600', () {
+      const opts = CompressionOptions(
+        targetBytes: 1,
+        autoTarget: true,
+        preset: ContentPreset.comic,
+        comicBrowseOptimize: true,
+      );
+      final hi = makeNoisyJpeg(1800, 3000);
+      final outHi = TargetCompressor.compressToTarget(
+        hi,
+        name: 'hi.jpg',
+        options: opts,
+      );
+      expect(outHi.passthrough, isFalse);
+      expect(outHi.height, kComicHiResLongEdge);
+      expect(outHi.width, 1536);
+
+      final normal = makeNoisyJpeg(1280, 2280);
+      final outNormal = TargetCompressor.compressToTarget(
+        normal,
+        name: 'normal.jpg',
+        options: opts,
+      );
+      expect(outNormal.height, kComicAutoLongEdge);
+      expect(outNormal.width, 898);
+
+      // 手动指定最大长边时以用户设置为准（取更小的那个）。
+      final outManual = TargetCompressor.compressToTarget(
+        hi,
+        name: 'hi_manual.jpg',
+        options: opts.copyWith(maxLongEdge: 1920),
+      );
+      expect(outManual.height, 1920);
+      expect(outManual.width, 1152);
+    });
+
     test('超大低质量 4:4:4 漫画页需要缩尺寸时，即使降档仍更大也不原样直通', () {
       final im = img.Image(width: 2000, height: 1500);
       final rnd = math.Random(3);

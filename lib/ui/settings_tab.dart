@@ -435,7 +435,7 @@ class SettingsTab extends StatelessWidget {
             selected: current,
             options: const [
               ChoiceOption(0, '自动（推荐）',
-                  description: '自动模式 / 阅读优化：长边压到 1600；指定大小：不限尺寸只降画质'),
+                  description: '自动模式 / 阅读优化：长边压到 1600（漫画高清原页 2560）；指定大小：不限尺寸只降画质'),
               ChoiceOption(4096, '4096', description: '长边超过 4096 才缩小'),
               ChoiceOption(2560, '2560', description: '长边超过 2560 才缩小'),
               ChoiceOption(1920, '1920', description: '长边超过 1920 才缩小'),

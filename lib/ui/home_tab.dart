@@ -859,7 +859,7 @@ class _AdvancedPanel extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 4),
-            _HintText('自动（推荐，不用管）：自动模式 / 阅读优化下长边压到 1600 像素（手机屏幕看着够清晰、体积更小）；指定大小模式下不限制尺寸，只降画质。'
+            _HintText('自动（推荐，不用管）：自动模式 / 阅读优化下长边压到 1600 像素（手机屏幕看着够清晰、体积更小）；漫画遇到高清原页（原图长边 ≥ 2400）会保留到 2560，线条不糊；指定大小模式下不限制尺寸，只降画质。'
                 '选了具体数字，就强制把长边压到不超过它。'),
             const SizedBox(height: 16),
             _OptionBlock(
