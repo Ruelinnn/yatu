@@ -1354,6 +1354,8 @@ void main() {
   test('像素上限覆盖常见 5760×7680 与 6750×9000 高清图', () {
     expect(kMaxSafePixels, greaterThanOrEqualTo(6750 * 9000));
     expect(kMaxSafePixels, greaterThanOrEqualTo(5760 * 7680));
+    expect(kMaxSafePixels, greaterThanOrEqualTo(7344 * 9792));
+    expect(kMaxSafePixels, greaterThanOrEqualTo(11648 * 8736));
   });
 
   group('WebP 尺寸解析', () {

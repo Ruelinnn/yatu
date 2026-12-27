@@ -33,9 +33,9 @@ const int kComicAutoLongEdge = 1600;
 const int kComicAutoQuality = 85;
 
 /// 允许解码的最大像素数（约 6400 万像素，可覆盖 6750×9000 等常见高清图）。
-/// 按每像素 3~4 字节估算，解码后的像素缓冲约 180~240 MB；超过该上限时在解码前
+/// 按每像素 3~4 字节估算，解码后的像素缓冲覆盖 72MP、100MP 相机原图；按每像素 3~4 字节估算像素缓冲约 384~512 MB；超过该上限时在解码前
 /// 直接拒绝并给出提示，防止单张超大图片耗尽内存导致进程被系统终止。
-const int kMaxSafePixels = 64 * 1024 * 1024;
+const int kMaxSafePixels = 128 * 1024 * 1024;
 
 /// 解码预算的估算方式：每像素按 RGBA 4 字节计算（实际解码结果可能是 3 通道或 16 位）。
 const int kBytesPerPixelEstimate = 4;
@@ -510,7 +510,7 @@ class TargetCompressor {
   }
 
   static void _throwTooLarge(int w, int h) {
-    final mp = ((w / (1024 * 1024)) * (h / (1024 * 1024))).toStringAsFixed(1);
+    final mp = (w * h / 1000000).toStringAsFixed(1);
     throw FormatException('图片尺寸过大（$w×$h，约 $mp 百万像素），为免内存不足已跳过，原图保留');
   }
 

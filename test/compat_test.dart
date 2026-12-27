@@ -326,7 +326,7 @@ void main() {
           options: const CompressionOptions(targetBytes: 0, autoTarget: true),
         ),
         throwsA(isA<FormatException>()
-            .having((x) => x.message, 'message', allOf(contains('尺寸过大'), contains('百万像素')))),
+            .having((x) => x.message, 'message', allOf(contains('尺寸过大'), contains('400.0 百万像素')))),
       );
     });
 
