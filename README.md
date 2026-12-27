@@ -2,7 +2,7 @@
 
 本机运行的压缩包图片压缩工具，支持 Windows 与 Android。读取 `.zip`、`.cbz`、`.7z`、`.cb7`，按设定重新压缩其中图片并输出新压缩包。
 
-当前版本：**2.0.2（构建 17，本地验证）** · [更新日志](CHANGELOG.md) · [最新版本](https://github.com/Ruelinnn/yatu/releases/latest)
+当前版本：**2.0.2（构建 17）** · [更新日志](CHANGELOG.md) · [最新版本](https://github.com/Ruelinnn/yatu/releases/latest)
 
 ## 界面截图
 
@@ -79,8 +79,8 @@
 
 ## 安装
 
-- **Windows**：下载 `yatu-windows-<版本>.zip`，完整解压后运行 `zip_squeezer.exe`，保留同目录 DLL 与 `data` 文件夹。
-- **Android**：下载 `yatu-android-<版本>.apk` 安装。正式发布（推送 `v*` 标签）必须配置完整的仓库签名 Secrets，否则 CI 会阻止发布；PR 与手动运行未配置 Secrets 时回退为调试签名，仅适合个人测试与侧载。
+- **Windows（x64，64 位电脑）**：下载 `yatu-windows-x64-<版本>.zip`，完整解压后运行 `zip_squeezer.exe`，保留同目录 DLL 与 `data` 文件夹。
+- **Android（arm64-v8a 架构手机/平板）**：下载 `yatu-android-arm64-v8a-<版本>.apk` 安装，适用绝大多数近年的 64 位安卓手机和平板；仅编 arm64 以减少安装包体积，不兼容老旧 32 位（armeabi-v7a）或 x86 模拟器。正式发布（推送 `v*` 标签）必须配置完整的仓库签名 Secrets，否则 CI 会阻止发布；PR 与手动运行未配置 Secrets 时回退为调试签名，仅适合个人测试与侧载。
 
 ## 技术说明
 

@@ -178,26 +178,50 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Rename with version
+      - name: Rename with version and architecture
+        shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p out
-          cp dist/yatu-windows.zip "out/yatu-windows-${VERSION}.zip"
-          cp dist/app-release.apk "out/yatu-android-${VERSION}.apk"
+          cp dist/yatu-windows.zip "out/yatu-windows-x64-${VERSION}.zip"
+          cp dist/app-release.apk "out/yatu-android-arm64-v8a-${VERSION}.apk"
           ls -lh out
+
+      - name: Generate categorized release notes from CHANGELOG
+        shell: bash
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          python3 - <<'EOF'
+          import os, re
+          ver = os.environ['VERSION'][1:] if os.environ['VERSION'].startswith('v') else os.environ['VERSION']
+          text = open('CHANGELOG.md', encoding='utf-8').read()
+          m = re.search(r'^##\s+' + re.escape(ver) + r'[^\n]*\n(.*?)(?=^##\s|\Z)', text, re.M | re.S)
+          notes = ('## ' + ver + '\n' + m.group(1).strip()) if m else ('## ' + ver + '\n\n本次版本更新。')
+          body = notes + f"""
+
+          ---
+
+          ### 安装包分类与适用设备
+
+          | 平台 | CPU 架构 | 文件名 | 适用设备与说明 |
+          | --- | --- | --- | --- |
+          | Windows | x64（64 位） | `yatu-windows-x64-{ver}.zip` | 64 位 Windows 电脑；需完整解压后运行 `zip_squeezer.exe`（同目录 dll 与 `data` 文件夹不可拆散） |
+          | Android | arm64-v8a | `yatu-android-arm64-v8a-{ver}.apk` | 绝大多数近年的 64 位安卓手机/平板；只打包 arm64 以减小安装包体积，不适用于老旧 32 位（armeabi-v7a）或 x86 模拟器 |
+
+          **自动检查与签名说明**：
+          - 已通过版本号一致性校验、私人数据检查、`flutter analyze`、`flutter test`、Android 原生单元测试。
+          - Android 安装包使用仓库配置的正式签名（Secrets 缺失时工作流失败，不会生成调试签名包）。
+          - 安装包由 CI 编译验证，未逐台执行真机安装测试；`v2.0.1` 及更早版本保留作历史归档。
+          """
+          open('release-notes.md', 'w', encoding='utf-8').write(body)
+          EOF
 
       - name: Publish to Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: 压图 ${{ github.ref_name }}
-          body: |
-            由 GitHub Actions 自动编译的版本 ${{ github.ref_name }}。
-
-            **已执行的自动检查（Ubuntu）**：版本号一致性校验、`flutter analyze`、`flutter test`、Android 原生单元测试（`./gradlew :app:testDebugUnitTest`）。
-            **构建产物**：Windows Release（`flutter build windows --release`）与 Android Release（`flutter build apk --release --target-platform android-arm64`）仅验证构建成功，**未执行 Windows / Android 真机安装与运行测试**。
-
-            - **Windows 64 位**：下载 `yatu-windows-<版本>.zip`，解压整个文件夹后运行 `zip_squeezer.exe`（需要同目录的 dll 和 data 文件夹一起）。
-            - **Android**：下载 `yatu-android-<版本>.apk`，传到手机安装。正式标签发布必须配置完整签名 Secrets，否则工作流会失败阻止发布，不会生成调试签名的正式包。
+          body_path: release-notes.md
           files: |
             out/*
