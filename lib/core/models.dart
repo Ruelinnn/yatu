@@ -272,7 +272,9 @@ class ImageResult {
   /// 输出压缩包内的相对路径（转格式时扩展名会跟着变，如 001.png → 001.jpg）。
   final String outputName;
 
+  /// 源条目在原压缩包内实际占用的字节数（compressedSize）。
   final int originalBytes;
+  /// 结果条目在输出压缩包内实际占用的字节数（Deflate 时为压缩后的体积）。
   final int compressedBytes;
 
   /// 'jpeg' / 'png' / 原扩展名（原样保留时）。
