@@ -25,6 +25,24 @@ const int methodStored = 0;
 /// 压缩方式：Deflate。
 const int methodDeflate = 8;
 
+/// 计算/生成 ZIP 使用的 Raw Deflate（无 zlib 头）字节；供写回与体积预算预估共用。
+Uint8List deflateZipRaw(List<int> data) {
+  final filter = RawZLibFilter.deflateFilter(raw: true);
+  final out = BytesBuilder(copy: true);
+  void drain({required bool end}) {
+    while (true) {
+      final chunk = filter.processed(flush: end, end: end);
+      if (chunk == null || chunk.isEmpty) break;
+      out.add(chunk);
+    }
+  }
+
+  filter.process(data, 0, data.length);
+  drain(end: false);
+  drain(end: true);
+  return out.takeBytes();
+}
+
 /// 读写 ZIP 时遇到格式错误、越界或校验失败抛出的异常。
 class ArchiveFormatException implements Exception {
   ArchiveFormatException(this.message);
@@ -885,22 +903,7 @@ class ZipWriter {
     return addStoredLike(src, newName, data);
   }
 
-  static Uint8List _deflateRawBytes(List<int> data) {
-    final filter = RawZLibFilter.deflateFilter(raw: true);
-    final out = BytesBuilder(copy: true);
-    void drain({required bool end}) {
-      while (true) {
-        final chunk = filter.processed(flush: end, end: end);
-        if (chunk == null || chunk.isEmpty) break;
-        out.add(chunk);
-      }
-    }
-
-    filter.process(data, 0, data.length);
-    drain(end: false);
-    drain(end: true);
-    return out.takeBytes();
-  }
+  static Uint8List _deflateRawBytes(List<int> data) => deflateZipRaw(data);
 
   /// 按原压缩方式搬运条目（分块读取，不整条读进内存）。
   void copyRawStreamed(

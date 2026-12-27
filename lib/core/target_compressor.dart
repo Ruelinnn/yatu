@@ -16,6 +16,7 @@ import 'package:image/image.dart' as img;
 
 import 'formats.dart';
 import 'models.dart';
+import 'zip_io.dart' show deflateZipRaw;
 
 /// 自动模式默认的长边上限（手机屏幕横竖最长边一般 2400～2800，1600 看漫画足够清晰）。
 const int kAutoLongEdge = 1600;
@@ -139,6 +140,7 @@ class TargetCompressor {
     required String name,
     required CompressionOptions options,
     int? targetBytesOverride,
+    int? compressedBudget,
     img.QuantizeMethod paletteQuantizer = img.QuantizeMethod.octree,
   }) {
     final auto = options.autoTarget;
@@ -366,6 +368,7 @@ class TargetCompressor {
         final normalized = _encodeComicJpegNoLarger(
           image: browseImg,
           input: input,
+          compressedBudget: compressedBudget,
           exif: preservedExif,
           allowPassthrough:
               !needsResize &&
@@ -412,6 +415,7 @@ class TargetCompressor {
         longEdge: longEdge,
         jpegProbe: jpegProbe,
         comicBrowse: comicBrowse,
+        compressedBudget: compressedBudget,
       );
     }
 
@@ -660,6 +664,7 @@ class TargetCompressor {
     required int longEdge,
     _JpegProbe? jpegProbe,
     required bool comicBrowse,
+    int? compressedBudget,
   }) {
     final needsResize = cap != null && longEdge > cap;
     var w = srcW;
@@ -706,14 +711,13 @@ class TargetCompressor {
         _passthroughKeepsPrivacy(input, options, jpegProbe: jpegProbe);
     // 漫画浏览优化下，原图若是 4:4:4/渐进式/带元数据的 JPEG，优先规整成基线 4:2:0；
     // 但规整后如果反而更大，先逐档降质量尝试；仍不更小则原样保留，绝不越压越大。
-    final badBrowseJpeg =
-        comicBrowse && jpegProbe != null && !jpegProbe.reusable;
     Uint8List bytes;
     var outQuality = quality;
-    if (badBrowseJpeg) {
+    if (comicBrowse) {
       final normalized = _encodeComicJpegNoLarger(
         image: resized,
         input: input,
+        compressedBudget: compressedBudget,
         exif: exif,
         allowPassthrough: canKeepOriginal,
       );
@@ -734,7 +738,10 @@ class TargetCompressor {
       bytes = _encodeJpeg(resized, quality, exif: exif);
       // 重编码后体积反而更大（原图已是高压缩 JPEG，或很小的 PNG / BMP / WebP 转为 JPEG 后变大）：
       // 尺寸未超限时保留原图，避免输出比输入更大。
-      if (canKeepOriginal && bytes.length >= input.length) {
+      if (canKeepOriginal &&
+          (compressedBudget != null
+              ? deflateZipRaw(bytes).length >= compressedBudget
+              : bytes.length >= input.length)) {
         return CompressedImage(
           bytes: input,
           format: _passthroughFormat(name, input),
@@ -826,22 +833,33 @@ class TargetCompressor {
   _encodeComicJpegNoLarger({
     required img.Image image,
     required Uint8List input,
+    int? compressedBudget,
     required img.ExifData? exif,
     required bool allowPassthrough,
   }) {
+    // 同一单位比较：源条目在压缩包里是 Deflate 压缩时，就拿候选字节压缩后的
+    // 大小和源条目的 compressedSize 比；否则直接比 JPEG 字节本身。
+    final useZipBudget = compressedBudget != null;
+    int measure(List<int> bytes) =>
+        useZipBudget ? deflateZipRaw(bytes).length : bytes.length;
+    final limit = useZipBudget ? compressedBudget : input.length;
+
     final first = _encodeJpeg(image, kComicAutoQuality, exif: exif);
-    if (first.length <= input.length) {
+    if (measure(first) <= limit) {
       return (bytes: first, quality: kComicAutoQuality, passthrough: false);
     }
     var smallest = first;
+    var smallestMeasure = measure(first);
     var smallestQ = kComicAutoQuality;
     for (final q in const [78, 70, 62, 55, 48, 42, 36, 30]) {
       final candidate = _encodeJpeg(image, q, exif: exif);
-      if (candidate.length <= input.length) {
+      final m = measure(candidate);
+      if (m <= limit) {
         return (bytes: candidate, quality: q, passthrough: false);
       }
-      if (candidate.length < smallest.length) {
+      if (m < smallestMeasure) {
         smallest = candidate;
+        smallestMeasure = m;
         smallestQ = q;
       }
     }

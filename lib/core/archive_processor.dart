@@ -391,6 +391,8 @@ Future<ArchiveResult> processArchive(
             name: entry.name,
             options: options,
             targetBytesOverride: budgetPerImage,
+            compressedBudget:
+                entry.method == methodDeflate ? entry.compressedSize : null,
           );
           if (compressed.passthrough) {
             // 原图未重编码：直接按原压缩字节搬运，磁盘体积与源条目完全一致，
