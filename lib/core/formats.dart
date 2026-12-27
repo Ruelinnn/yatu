@@ -120,6 +120,11 @@ int? parseTargetBytes(String raw, {required bool mega}) {
   return bytes.round();
 }
 
+/// 是否因为“小于最小体积门槛”而跳过（不压缩）。
+/// [minSkipBytes] 小于等于 0 表示关闭门槛；大小恰好等于门槛时不跳过。
+bool shouldSkipByMinSize(int sizeBytes, int minSkipBytes) =>
+    minSkipBytes > 0 && sizeBytes < minSkipBytes;
+
 /// 人类可读的大小：12.4 MB / 860 KB / 512 B。
 String formatBytes(int bytes, {int decimals = 1}) {
   if (bytes < 0) return '0 B';

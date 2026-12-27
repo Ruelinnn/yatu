@@ -400,6 +400,14 @@ class _ArchivePickerState extends State<_ArchivePicker> {
               ),
             ),
           ),
+        if (controller.skippedByMinSizeCount > 0)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              '${controller.skippedByMinSizeCount} 个压缩包小于 ${formatBytes(controller.minSkipBytes)}，本次将跳过不压（可在「设置 → 输出设置」调整）',
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          ),
         Row(
           children: [
             if (MediaQuery.sizeOf(context).width >= kTwoColumnBreakpoint)
@@ -567,7 +575,8 @@ class _SelectedTile extends StatelessWidget {
       subtitle =
           '${formatBytes(item.size)} · ${summary.imageCount} 张图片（原图共 ${formatBytes(summary.totalImageBytes)}）'
           '${item.detectedContent == ArchiveContentKind.comic ? ' · 自动识别为漫画' : ''}'
-          '${item.is7z ? ' · 7z，压缩时自动转成 zip' : ''}';
+          '${item.is7z ? ' · 7z，压缩时自动转成 zip' : ''}'
+          '${controller.isBelowMinSize(item) ? ' · 小于 ${formatBytes(controller.minSkipBytes)}，跳过不压' : ''}';
     }
 
     return Card(
@@ -937,7 +946,7 @@ class _EstimateCard extends StatelessWidget {
     var originalBytes = 0;
     for (final item in controller.selected) {
       final summary = item.summary;
-      if (item.ready && summary != null) {
+      if (item.ready && !controller.isBelowMinSize(item) && summary != null) {
         images += summary.imageCount;
         originalBytes += summary.totalImageBytes;
       }

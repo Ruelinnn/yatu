@@ -134,6 +134,9 @@ class AppController extends ChangeNotifier {
   bool _outputSameFolder = true;
   OutputArchive _outputArchive = OutputArchive.follow;
 
+  /// 整包体积小于该值（字节）时跳过不压缩；0 表示关闭（默认关闭）。
+  int _minSkipBytes = 0;
+
   /// 是否处于“自动目标”模式（默认开启）：按清晰度标准自动压，不必手选 MB 数。
   bool get autoTarget => _autoTarget;
 
@@ -156,6 +159,28 @@ class AppController extends ChangeNotifier {
 
   /// 输出的压缩包格式（跟随原文件 / zip / cbz）。
   OutputArchive get outputArchive => _outputArchive;
+
+  /// 小于该体积的压缩包不压缩（字节）；0 表示关闭门槛。
+  int get minSkipBytes => _minSkipBytes;
+
+  void setMinSkipBytes(int bytes) {
+    final v = bytes > 0 ? bytes : 0;
+    if (_minSkipBytes == v) return;
+    _minSkipBytes = v;
+    _prefs.setInt('min_skip_bytes', v);
+    AppLog.info('设置', v == 0 ? '关闭最小体积门槛' : '开启最小体积门槛', data: {
+      '门槛字节': v,
+      '门槛大小': formatBytes(v),
+    });
+    notifyListeners();
+  }
+
+  /// 这个已选压缩包是否因为小于最小体积门槛而跳过。
+  bool isBelowMinSize(SelectedArchive item) =>
+      shouldSkipByMinSize(item.size, _minSkipBytes);
+
+  bool _readyToCompress(SelectedArchive item) =>
+      item.ready && !isBelowMinSize(item);
 
   void setOutputArchive(OutputArchive value) {
     if (_outputArchive == value) return;
@@ -378,11 +403,16 @@ class AppController extends ChangeNotifier {
   List<SelectedArchive> get selected => List.unmodifiable(_selected);
   bool get scanning => _scanning;
 
-  /// 至少有一个可处理的压缩包。
+  /// 至少有一个可处理且未被最小体积门槛跳过的压缩包。
   bool get canStart =>
-      _status != TaskStatus.running && _selected.any((s) => s.ready);
+      _status != TaskStatus.running && _selected.any(_readyToCompress);
 
-  int get readyCount => _selected.where((s) => s.ready).length;
+  /// 本次实际会压缩的压缩包数量（不含因小于门槛跳过的）。
+  int get readyCount => _selected.where(_readyToCompress).length;
+
+  /// 已就绪但小于最小体积门槛、本次将跳过的压缩包数量。
+  int get skippedByMinSizeCount =>
+      _selected.where((s) => s.ready && isBelowMinSize(s)).length;
 
   // ------------------------------------------------------------ 批量任务
 
@@ -581,6 +611,8 @@ class AppController extends ChangeNotifier {
     final edge = _prefs.getInt('max_long_edge') ?? 0;
     _maxLongEdge = edge > 0 ? edge : null;
     _outputSameFolder = _prefs.getBool('output_same_folder') ?? true;
+    final savedMinSkip = _prefs.getInt('min_skip_bytes') ?? 0;
+    _minSkipBytes = savedMinSkip > 0 ? savedMinSkip : 0;
     _outputArchive = switch (_prefs.getString('output_archive')) {
       'zip' => OutputArchive.zip,
       'cbz' => OutputArchive.cbz,
@@ -788,7 +820,18 @@ class AppController extends ChangeNotifier {
 
   Future<void> start() async {
     if (_status == TaskStatus.running) return;
-    final jobs = _selected.where((s) => s.ready).toList(growable: false);
+    final jobs = _selected.where(_readyToCompress).toList(growable: false);
+    final skippedSmall = _selected
+        .where((s) => s.ready && isBelowMinSize(s))
+        .toList(growable: false);
+    if (skippedSmall.isNotEmpty) {
+      AppLog.info('压缩', '小于最小体积门槛，跳过未压缩', data: {
+        '门槛字节': _minSkipBytes,
+        '门槛大小': formatBytes(_minSkipBytes),
+        '跳过个数': skippedSmall.length,
+        '跳过列表': skippedSmall.map((s) => '${s.name}（${formatBytes(s.size)}）').join('；'),
+      });
+    }
     if (jobs.isEmpty) return;
 
     _resetTaskState();

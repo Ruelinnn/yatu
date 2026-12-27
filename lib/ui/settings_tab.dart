@@ -405,6 +405,16 @@ class SettingsTab extends StatelessWidget {
               if (value != null) controller.setOutputArchive(value);
             },
           ),
+          const Divider(indent: 16, endIndent: 16),
+          _SettingTile(
+            icon: Icons.filter_alt_outlined,
+            title: '小于指定大小不压缩',
+            subtitle: '按整包大小判断：小于门槛的跳过不压，不生成新文件也不删原包',
+            value: controller.minSkipBytes == 0
+                ? '关闭'
+                : '小于 ${formatBytes(controller.minSkipBytes)}',
+            onTap: () => showMinSkipDialog(context, controller),
+          ),
         ],
       ),
     );
