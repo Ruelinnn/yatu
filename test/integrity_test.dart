@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:convert' show ascii;
 
@@ -600,6 +601,58 @@ void main() {
       expect(smallOut.compressedSize, srcSmall.compressedSize);
       expect(smallOut.crc32, srcSmall.crc32);
       outReader.close();
+    });
+
+    test('Deflate 源包且必须缩尺寸时：按包内压缩体积降档，整包不比原包大', () async {
+      final im = img.Image(width: 2200, height: 1600);
+      for (var y = 0; y < im.height; y++) {
+        for (var x = 0; x < im.width; x++) {
+          final base =
+              (math.sin(x / 23.0) * 80 + math.cos(y / 19.0) * 80).round() + 128;
+          final n = ((x * 31 + y * 17) ^ (x * y)) & 31;
+          im.setPixelRgb(
+            x,
+            y,
+            (base + n - 16).clamp(0, 255),
+            (base - n + 16).clamp(0, 255),
+            (base + n * 2 - 32).clamp(0, 255),
+          );
+        }
+      }
+      final page = img.encodeJpg(
+        im,
+        quality: 30,
+        chroma: img.JpegChroma.yuv444,
+      );
+      final src = Archive()
+        ..add(ArchiveFile.bytes('p01.jpg', page))
+        ..add(ArchiveFile.bytes('p02.jpg', page));
+      final srcPath = '${tempDir.path}/deflate_grow_src.zip';
+      File(srcPath).writeAsBytesSync(ZipEncoder().encodeBytes(src));
+      final out = '${tempDir.path}/deflate_grow_out.zip';
+      final result = await processArchive(
+        makeJob(
+          srcPath,
+          out,
+          const CompressionOptions(
+            targetBytes: 1024 * 1024,
+            autoTarget: true,
+            preset: ContentPreset.comic,
+            comicBrowseOptimize: true,
+          ),
+        ),
+        onProgress: (_) {},
+        cancel: CancelFlag(),
+      );
+      expect(result.failedCount, 0);
+      expect(
+        File(out).lengthSync(),
+        lessThan(File(srcPath).lengthSync()),
+      );
+      for (final item in result.images) {
+        expect(item.skipped, isFalse);
+        expect(item.width, 1600);
+      }
     });
   });
 }
