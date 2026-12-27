@@ -173,6 +173,8 @@ PreviewReport sampleCompressionPreview(PreviewRequest req) {
           name: entry.name,
           options: options,
           targetBytesOverride: budgetPerImage,
+          compressedBudget:
+              entry.method == methodDeflate ? entry.compressedSize : null,
         );
         final origExt = extensionOf(entry.name);
         final outExt = compressed.passthrough

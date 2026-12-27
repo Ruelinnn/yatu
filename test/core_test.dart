@@ -695,6 +695,45 @@ void main() {
       }
     });
 
+    test('Deflate 源包漫画预览：试压结果与正式压缩逐字节一致', () async {
+      final pages = Archive();
+      for (var i = 0; i < 6; i++) {
+        pages.add(ArchiveFile.bytes('p$i.jpg', makeNoisyJpeg(2200, 1600, quality: 30)));
+      }
+      final src = '${tempDir.path}/preview_def_src.zip';
+      File(src).writeAsBytesSync(ZipEncoder().encodeBytes(pages));
+      const opts = CompressionOptions(
+        targetBytes: 1024 * 1024,
+        autoTarget: true,
+        preset: ContentPreset.comic,
+        comicBrowseOptimize: true,
+      );
+      final report = sampleCompressionPreview(
+        PreviewRequest(
+          sourcePath: src,
+          options: opts,
+          tempDir: '${tempDir.path}/preview_def_cache',
+          maxSamples: 4,
+        ),
+      );
+      final out = '${tempDir.path}/preview_def_out.zip';
+      final formal = await processArchive(
+        ArchiveJob(sourcePath: src, outputPath: out, options: opts),
+        onProgress: (_) {},
+        cancel: CancelFlag(),
+      );
+      expect(report.items, isNotEmpty);
+      for (final item in report.items) {
+        final previewBytes = File(item.compressedPath).readAsBytesSync();
+        final formalBytes = readArchiveEntry(out, item.name);
+        expect(formalBytes, isNotNull);
+        expect(previewBytes, formalBytes);
+        final match = formal.images.firstWhere((x) => x.outputName == item.name);
+        expect(item.quality, match.quality);
+        expect(item.skipped, match.skipped);
+      }
+    });
+
     test('重复预览会清掉上一次的临时文件', () {
       final source = writeArchive(3);
       final dir = '${tempDir.path}/cache3';
