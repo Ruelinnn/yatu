@@ -5,4 +5,4 @@ library;
 const String kAppVersion = '2.0.2';
 
 /// 构建号（每次发布 +1）。
-const String kAppBuildNumber = '17';
+const String kAppBuildNumber = '18';
