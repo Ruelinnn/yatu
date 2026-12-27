@@ -476,10 +476,14 @@ void main() {
         expect(bytes.length, lessThanOrEqualTo(100 * 1024));
         expect(img.decodeJpg(bytes), isNotNull);
       }
-      // 小图原样保留
+      // 小图原样保留：解压后字节与源条目一致，包内体积按压缩字节统计且与源一致
       expect(
-        byName['comic/003.jpg']!.content.length,
+        byName['comic/003.jpg']!.content,
+        readArchiveEntry(source, 'comic/003.jpg'),
+      );
+      expect(
         result.images[2].originalBytes,
+        result.images[2].compressedBytes,
       );
       expect(result.images[2].skipped, isTrue);
 

@@ -356,7 +356,7 @@ Future<ArchiveResult> processArchive(
             final pe = prevByName[prev.outputName];
             if (pe != null &&
                 pe.isFile &&
-                pe.uncompressedSize == prev.compressedBytes) {
+                pe.compressedSize == prev.compressedBytes) {
               out.copyRawStreamed(prevReader, pe);
               results.add(prev);
               usedNames.add(prev.outputName.toLowerCase());
