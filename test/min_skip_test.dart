@@ -70,7 +70,7 @@ void main() {
     await tester.tap(find.text('自定义…'));
     await tester.pumpAndSettle();
     // 默认 2 MB（MB 单位），切到 KB 后输入 800。
-    await tester.tap(find.widgetWithText(ButtonSegment<bool>, 'KB'));
+    await tester.tap(find.text('KB').last);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, '800');
     await tester.tap(find.widgetWithText(FilledButton, '确定'));
